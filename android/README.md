@@ -1,4 +1,18 @@
 # Experimental Android adapter
-Build with JDK 17, Gradle 8.10.2, Android SDK 35, NDK 28.2.13676358, Rust 1.85.1: run bash android/build-native.sh then gradle -p android :core:testDebugUnitTest :core:assembleRelease from the repository root. Linux x86_64 build host only. ARM64 and x86_64 Android targets. No published artifact/version yet.
+Build with JDK 17, Gradle 8.10.2, Android SDK 35, NDK 28.2.13676358, Rust 1.85.1: run bash android/build-native.sh then gradle -p android :core:testDebugUnitTest :core:assembleRelease from the repository root. Linux x86_64 build host. Normal AAR supports all four existing Android ABIs; native TLS laboratory remains isolated on ARM64/x86_64. Experimental builds are published only after CI.
 
 RangePlanner delegates to the safe Rust planner through JNI. RangeTransfer uses Android Network.openConnection for HTTPS and platform trust, validates ranges through Rust, copies into a private temporary file and syncs it. The caller owns returned files and must validate final resource identity/integrity, prevent stale publication and delete staging files on cancellation. No redirect or credential support. No standalone background service or automatic network acquisition. Cancellation is best effort during blocking platform calls; do not enable cellular until policy coordination and persistent byte accounting are implemented. This adapter does not use the separate native TCP prototype. The AAR is experimental, not a finished downloader.
+
+## ARNE shared experimental modules
+The ordinary AAR is built for arm64-v8a, armeabi-v7a, x86 and x86_64. Android hosts own network permissions; only hosts that explicitly request secondary networks declare CHANGE_NETWORK_STATE. Verify the immutable experimental version and exact AAR SHA-256 before use. Native absence fails closed; no authentication or TLS fallback after rejection.
+
+- Native range/worker policy, finite validated downloads, quota/cache, and single-default-network live recovery policy with Kotlin parity fallback.
+- Controlled bounded HTTPS request adapter using Android platform TLS; typed failures, cancellation and privacy-safe diagnostics. No implicit cross-network routing, authenticated redirect, or retries.
+- Passive Android counter arithmetic and fixed-schema diagnostic sampling. Payload metrics are application payload; active requests are logical requests, not kernel sockets; default path is not automatically attributed to Wi-Fi/mobile.
+- Optional LAN server range parsing is published as a separate AAR in this same repository and has no network permission or client TLS payload.
+
+CI requires the exact normal AAR, all four ELF ABIs with 16 KiB alignment, a minified binary-file consumer smoke APK and an Android emulator native-load check before experimental publication. The separate native TLS laboratory remains isolated; compile/link success does not establish Android trust parity, revocation, certificate policy or physical dual-radio behavior.
+
+Measurement leases provide separately scoped foreground explicit Wi-Fi, mobile or combined speed-test sessions, bounded payload reservations and per-link counters for received, sent and server-acknowledged payload. They use platform HTTPS and network-bound socket/DNS APIs, not playback worker heuristics, and do not automatically acquire a secondary network without explicit host consent and budget.
+
+Verified update transport uses publisher size and SHA-256, strict 206/strong validator preflight, bounded parallel segments, durable chunk identity and final digest verification. It reports only committed bytes, categorizes trust/cancellation/rate-limit/integrity failures, and supports a single full response without reopening when a server ignores Range. The host updater still verifies package, version and signing certificate before atomic APK publication. Secondary cellular spans require explicit foreground consent, current Android network policy and persisted payload reservations.

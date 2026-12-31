@@ -5,6 +5,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
+import dev.n2k02.networkcore.ArneTelemetry.*
 
 data class BoostOptions(val cellularOptIn:Boolean=false,val dailyBytes:Long=0,
     val monthlyBytes:Long=0,val workers:Int=4,val maxFileBytes:Long=512L*1024*1024){
@@ -21,11 +22,18 @@ class BoostDownloader(private val context:Context,private val cache:VerifiedCach
         require(url.protocol.equals("https",true)&&url.userInfo==null)
         require(!destination.exists() && destination.parentFile?.isDirectory==true)
         require(privateStaging.isDirectory)
+        if(!RustCore.available) {
+            ArneDiagnostics.log.event(Event.FALLBACK,Purpose.UPDATE,Reason.UNAVAILABLE)
+            throw IOException("Native NetworkCore unavailable; use verified host transport")
+        }
         synchronized(VerifiedCache.lock){
             cache?.hit(sha256,size)?.let{
+                ArneDiagnostics.log.event(Event.CACHE_HIT,Purpose.UPDATE,value=size)
                 publish(it,destination,sha256,cancellation)
+                ArneDiagnostics.log.flush(true)
                 return DownloadResult(size,0,true)
             }
+            if(cache!=null) ArneDiagnostics.log.event(Event.CACHE_MISS,Purpose.UPDATE)
         }
         val work=java.nio.file.Files.createTempDirectory(privateStaging.toPath(),"n2-").toFile()
         val reserved=AtomicLong(0)
@@ -33,7 +41,10 @@ class BoostDownloader(private val context:Context,private val cache:VerifiedCach
         require(partialRoot.isDirectory || partialRoot.mkdirs())
         try{
             NetworkSession(context,options.cellularOptIn,cancellation).use{session->
-                val wifi=session.wifi()?:throw IOException("Validated Wi-Fi required; use host fallback")
+                val wifi=session.wifi()?:run {
+                    ArneDiagnostics.log.event(Event.FALLBACK,Purpose.UPDATE,Reason.UNAVAILABLE)
+                    throw IOException("Validated Wi-Fi required; use host fallback")
+                }
                 val spans=RangePlanner.plan(size,options.workers)
                 val mobile=if(spans.size>1 && options.dailyBytes>0 && options.monthlyBytes>0)session.mobile() else null
                 val budget=MobileBudget(context)
@@ -42,16 +53,24 @@ class BoostDownloader(private val context:Context,private val cache:VerifiedCach
                         budget.reserve(span.length,options.dailyBytes,options.monthlyBytes)
                     val network=if(isMobile)checkNotNull(mobile) else wifi
                     if(isMobile)reserved.addAndGet(span.length)
+                    else if(mobile!=null && index%2==1) ArneDiagnostics.log.event(Event.FALLBACK,Purpose.UPDATE,Reason.QUOTA)
                     session.check(network,isMobile)
-                    RangeTransfer.fetch(network,url,span,size,etag,work,cancellation){
+                    RangeTransfer.fetchMeasured(network,url,span,size,etag,work,cancellation,if(isMobile)Route.MOBILE else Route.WIFI){
                         session.check(network,isMobile)
                     }.absolutePath
                 },cancellation)
-                val path=RustCore.download(partialRoot.absolutePath,work.absolutePath,size,etag,sha256,options.workers,bridge)
+                val path=try{RustCore.download(partialRoot.absolutePath,work.absolutePath,size,etag,sha256,options.workers,bridge)}
+                    catch(_:LinkageError){throw IOException("Native download unavailable; completed segments retained")}
                     ?:throw IOException("Native download failed; completed segments retained")
                 val assembled=File(path)
                 session.check(wifi,false)
-                synchronized(VerifiedCache.lock){runCatching{cache?.store(sha256,size,assembled)}}
+                synchronized(VerifiedCache.lock){
+                    if(cache!=null){
+                        val stored=runCatching{cache?.store(sha256,size,assembled)}.getOrNull()
+                        ArneDiagnostics.log.event(if(stored!=null)Event.CACHE_STORE else Event.BLOCK,
+                            Purpose.UPDATE,if(stored!=null)Reason.NONE else Reason.CACHE_ERROR,value=if(stored!=null)size else 0)
+                    }
+                }
                 publish(assembled,destination,sha256,cancellation)
                 File(partialRoot,sha256).deleteRecursively()
                 return DownloadResult(size,reserved.get(),false)
@@ -59,6 +78,7 @@ class BoostDownloader(private val context:Context,private val cache:VerifiedCach
         }finally{
             cancellation.close()
             work.deleteRecursively()
+            ArneDiagnostics.log.flush(true)
         }
     }
     }

@@ -9,6 +9,8 @@ pub struct Lease<'a>{registry:&'a Registry,id:u64}
 pub struct OwnedLease{registry:Arc<Registry>,id:u64}
 fn stopped()->io::Error{io::ErrorKind::Interrupted.into()}
 impl Registry{
+    /// Current registered connected socket leases (not OS-wide traffic).
+    pub fn connected_count(&self)->usize{self.state.lock().map(|s|s.sockets.len()).unwrap_or(0)}
     pub fn check(&self)->io::Result<()>{
         let s=self.state.lock().map_err(|_|stopped())?;
         if s.closed{Err(stopped())}else{Ok(())}
@@ -47,16 +49,18 @@ mod tests{
     }
     #[test]fn revoke_closes_and_rejects(){
         let r=Registry::default();let (mut a,mut b)=pair();
+        assert_eq!(r.connected_count(),0);
         let _lease=r.register(&a).unwrap();
+        assert_eq!(r.connected_count(),1);
         b.write_all(b"x").unwrap();let mut buf=[0];a.read_exact(&mut buf).unwrap();
-        r.revoke();assert!(r.check().is_err());
+        r.revoke();assert!(r.check().is_err());assert_eq!(r.connected_count(),0);
         b.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         assert_eq!(b.read(&mut buf).unwrap(),0);
         let (c,_)=pair();assert!(r.register(&c).is_err());
     }
     #[test]fn released_socket_not_revoked(){
         let r=Registry::default();let (mut a,mut b)=pair();
-        drop(r.register(&a).unwrap());r.revoke();
+        drop(r.register(&a).unwrap());assert_eq!(r.connected_count(),0);r.revoke();
         b.write_all(b"x").unwrap();let mut buf=[0];a.read_exact(&mut buf).unwrap();assert_eq!(buf,[b'x']);
     }
 }

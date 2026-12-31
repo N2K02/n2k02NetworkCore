@@ -6,3 +6,10 @@
 /android/core/build/
 /android/core/src/main/jniLibs/
 /android-jni/target/
+
+/native-https/target/
+/android-tls-lab/target/
+/android/core/libs/rustls-platform-verifier.jar
+/android/core/src/main/assets/arne-licenses/native-tls-lab.txt
+/android/smoke/build/
+__pycache__/

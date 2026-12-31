@@ -63,6 +63,14 @@ impl SessionPool{
         }
         Ok(n)
     }
+    /// Snapshot of actual connected socket leases managed by this pool.
+    /// Includes active exchanges (including handshake) and reusable idle sockets.
+    pub fn connection_counts(&self)->(usize,usize){
+        let Ok(idle)=self.idle.lock()else{return (0,0)};
+        let total=self.registry.connected_count();
+        let idle=idle.len().min(total);
+        (total-idle,idle)
+    }
     /// Interrupt all connected reads and prevent new leases, including idle.
     /// Android synchronous DNS is still not interruptible.
     pub fn revoke(&self){

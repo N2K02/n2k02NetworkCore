@@ -23,6 +23,27 @@ class CopyExactTest {
             copyExact(byteArrayOf(1,2).inputStream(), ByteArrayOutputStream(), 1) {}
         }
     }
+    @Test fun payloadCountsReceivedBytesIncludingRejectedTail() {
+        val out=ByteArrayOutputStream()
+        var bytes=0
+        assertThrows(IOException::class.java) {
+            copyExact(byteArrayOf(1,2,3).inputStream(),out,2,{bytes+=it}) {}
+        }
+        assertEquals(3,bytes)
+        assertArrayEquals(byteArrayOf(1,2),out.toByteArray())
+    }
+    @Test fun cancelledAfterReadStillCountsReceivedPayload() {
+        var checks=0
+        var bytes=0
+        val out=ByteArrayOutputStream()
+        assertThrows(IOException::class.java) {
+            copyExact(byteArrayOf(1).inputStream(),out,1,{bytes+=it}){
+                if(++checks==2)throw IOException("cancelled")
+            }
+        }
+        assertEquals(1,bytes)
+        assertEquals(0,out.size())
+    }
     @Test fun cancelled() {
         var checks = 0
         val out = ByteArrayOutputStream()

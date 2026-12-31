@@ -59,10 +59,12 @@ mod android{
         map.insert(id,Arc::new(Session{pool,cancel:Cancel::default()}));id
     }
     fn allowed(env:&mut JNIEnv,bridge:&JObject)->io::Result<()>{
-        match env.call_method(bridge,"permitted","()Z",&[]){
-            Ok(x) if x.z().unwrap_or(false)=>Ok(()),
-            _=>{let _=env.exception_clear();Err(denied())}
-        }
+        // Consume the JNI result outside a match guard: JValueOwned::z(self)
+        // takes ownership, which cannot be moved out of a pattern guard.
+        let permitted = env.call_method(bridge, "permitted", "()Z", &[])
+            .and_then(|value| value.z()).unwrap_or(false);
+        if permitted { Ok(()) }
+        else { let _ = env.exception_clear(); Err(denied()) }
     }
     struct GuardedOutput<'a,'local,'obj>{
         env:&'a mut JNIEnv<'local>,bridge:&'a JObject<'obj>,bytes:Vec<u8>,max:usize,
@@ -107,6 +109,20 @@ mod android{
         let bytes=std::mem::take(&mut out.bytes);drop(out);
         if allowed(&mut env,&bridge).is_err(){return none}
         env.byte_array_from_slice(&bytes).map(|x|x.into_raw()).unwrap_or(none)
+    }
+    // Aggregate managed native TLS pool gauges; no host, address, ID or raw handles leave JNI.
+    #[no_mangle]
+    pub extern "system" fn Java_dev_n2k02_networkcore_NativeTlsBridge_poolCounts(
+        env:JNIEnv,_:JClass
+    )->jni::sys::jlongArray{
+        let Ok(map)=sessions().lock()else{return std::ptr::null_mut()};
+        let mut active=0usize;let mut idle=0usize;
+        for session in map.values(){
+            let (a,i)=session.pool.connection_counts();active+=a;idle+=i;
+        }
+        let Ok(array)=env.new_long_array(2)else{return std::ptr::null_mut()};
+        if env.set_long_array_region(&array,0,&[active as jlong,idle as jlong]).is_err(){return std::ptr::null_mut()}
+        array.into_raw()
     }
     #[no_mangle]
     pub extern "system" fn Java_dev_n2k02_networkcore_NativeTlsBridge_close(

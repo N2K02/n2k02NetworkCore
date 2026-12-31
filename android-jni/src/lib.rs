@@ -100,3 +100,28 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_workers(
     if !(1..=32).contains(&max)||!(1..=32).contains(&current)||throughput<0||target<0{return 1}
     n2k02_network_core::workers(current as u8,max as u8,throughput as u64,target as u64,constrained!=JNI_FALSE) as jint
 }
+
+// Stateless bounded live policy. No network, persistent handles or callbacks in this FFI.
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_liveBufferNative(
+    env: JNIEnv, _: JClass, score: jni::sys::jdouble, elapsed_ms: jlong, interrupted: jboolean,
+) -> jni::sys::jdoubleArray {
+    let d = n2k02_network_core::live::buffer(score, elapsed_ms.max(0) as u64, interrupted != JNI_FALSE);
+    let data = [d.score, d.buffer_ms as f64, d.next_check_ms.map_or(-1.0, |x| x as f64)];
+    let Ok(array) = env.new_double_array(3) else { return std::ptr::null_mut() };
+    if env.set_double_array_region(&array, 0, &data).is_err() { return std::ptr::null_mut() }
+    array.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_liveRecoveryNative(
+    env: JNIEnv, _: JClass, round: jint, constrained: jboolean,
+) -> jlongArray {
+    let d = n2k02_network_core::live::recovery(round.max(0) as u32, constrained != JNI_FALSE);
+    let data = [d.retry_ms as jlong, d.watchdog_ms as jlong, d.settle_ms as jlong];
+    let Ok(array) = env.new_long_array(3) else { return std::ptr::null_mut() };
+    if env.set_long_array_region(&array, 0, &data).is_err() { return std::ptr::null_mut() }
+    array.into_raw()
+}
+
+mod measurement_jni;

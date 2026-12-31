@@ -10,6 +10,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import dev.n2k02.networkcore.ArneTelemetry.*
 
 /** Foreground explicit-network session; never binds the process. */
 internal class NetworkSession(context:Context,private val optIn:Boolean,
@@ -43,11 +44,21 @@ internal class NetworkSession(context:Context,private val optIn:Boolean,
                 }
         }catch(_:RuntimeException){false}
     }
-    private fun allowed():Boolean=try{
-        optIn && Build.VERSION.SDK_INT>=29 && noVpnOrProxy() &&
-            cm.restrictBackgroundStatus==ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED &&
-            !pm.isPowerSaveMode && pm.currentThermalStatus<PowerManager.THERMAL_STATUS_MODERATE
-    }catch(_:RuntimeException){false}
+    private fun restriction():Reason?=try{
+        when {
+            !optIn -> Reason.DISABLED
+            Build.VERSION.SDK_INT < 29 -> Reason.UNSUPPORTED
+            !noVpnOrProxy() || cm.restrictBackgroundStatus!=ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED -> Reason.NETWORK_POLICY
+            pm.isPowerSaveMode -> Reason.POWER_SAVE
+            pm.currentThermalStatus>=PowerManager.THERMAL_STATUS_MODERATE -> Reason.THERMAL
+            else -> null
+        }
+    }catch(_:RuntimeException){Reason.NETWORK_POLICY}
+    private fun allowed():Boolean {
+        val reason=restriction()
+        if(reason!=null) ArneDiagnostics.log.event(Event.BLOCK,Purpose.UPDATE,reason)
+        return reason==null
+    }
     fun wifi():Network?=cm.activeNetwork?.takeIf{
         noVpnOrProxy() && eligible(cm.getNetworkCapabilities(it),Caps.TRANSPORT_WIFI) &&
             cm.getLinkProperties(it)?.httpProxy==null
@@ -63,12 +74,15 @@ internal class NetworkSession(context:Context,private val optIn:Boolean,
                 .addCapability(Caps.NET_CAPABILITY_INTERNET).addCapability(Caps.NET_CAPABILITY_NOT_VPN).build()
             cm.requestNetwork(req,callback,5000);requested=true
             ready.await(6,TimeUnit.SECONDS)
-            return cell?.takeIf{allowed() && mobileEligible(it)}
+            return cell?.takeIf{allowed() && mobileEligible(it)}.also {
+                if(it==null) ArneDiagnostics.log.event(Event.FALLBACK,Purpose.UPDATE,Reason.UNAVAILABLE)
+            }
         }catch(_:SecurityException){return null}
     }
     fun check(n:Network,mobile:Boolean){
         cancel.check()
         if(closed || !noVpnOrProxy() || (if(mobile) !allowed() || cell!=n || !mobileEligible(n) else wifi()!=n)){
+            ArneDiagnostics.log.event(Event.BLOCK,Purpose.UPDATE,Reason.POLICY_CHANGED)
             cancel.close();throw IOException("Network policy changed")
         }
     }

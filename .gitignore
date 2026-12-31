@@ -1,3 +1,8 @@
 /target/
 
 /android-socket/target/
+
+/android/.gradle/
+/android/core/build/
+/android/core/src/main/jniLibs/
+/android-jni/target/

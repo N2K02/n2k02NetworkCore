@@ -78,3 +78,37 @@ jobs:
           export AR_x86_64_linux_android="$bin/llvm-ar"
           cargo +1.85.1 check --manifest-path native-https/Cargo.toml --target aarch64-linux-android
           cargo +1.85.1 check --manifest-path native-https/Cargo.toml --target x86_64-linux-android
+
+  publish-experimental:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/experimental'
+    needs: [test, android-socket, android-library, native-https]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: experimental-networkcore-aar
+          path: dist
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      - name: Publish tested experimental AAR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -eu
+          version="0.1.0-exp-${GITHUB_SHA:0:12}"
+          aar="$(find dist -type f -name '*.aar' -print -quit)"
+          test -f "$aar"
+          sha256sum "$aar"
+          mvn --batch-mode org.apache.maven.plugins:maven-deploy-plugin:3.1.3:deploy-file \
+            -Dfile="$aar" -DgroupId=dev.n2k02 -DartifactId=networkcore \
+            -Dversion="$version" -Dpackaging=aar -DgeneratePom=true \
+            -DrepositoryId=github -Durl=https://maven.pkg.github.com/N2K02/n2k02NetworkCore

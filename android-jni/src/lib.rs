@@ -92,3 +92,11 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_download(
     let Ok(path)=result else{return std::ptr::null_mut()};
     env.new_string(path.to_string_lossy()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_workers(
+    _:JNIEnv,_:JClass,current:jint,max:jint,throughput:jlong,target:jlong,constrained:jboolean
+)->jint{
+    if !(1..=32).contains(&max)||!(1..=32).contains(&current)||throughput<0||target<0{return 1}
+    n2k02_network_core::workers(current as u8,max as u8,throughput as u64,target as u64,constrained!=JNI_FALSE) as jint
+}

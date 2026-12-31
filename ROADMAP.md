@@ -1,0 +1,15 @@
+# Experimental integration plan
+
+- [x] Transport-independent policy, bounded range planner and worker adjustment primitives.
+- [ ] Android network handles, per-socket routing and DNS, safe JNI bridge, immediate cancellation, persistent quota accounting.
+- [ ] HTTP transport with TLS, range validation, retry and resume, bounded buffers, cache, and network metrics.
+- [ ] Android AAR distribution with pinned versions, ARM64 and x86_64, 16 KiB ELF alignment, license notices and CI/device benchmarks.
+- [ ] AIDX: integrate with SwiftSource/Brain, streaming and offline transfer.
+- [ ] SpeedTester: explicit per-network and combined measurements, data caps.
+- [ ] n2k02updater: retain all signature/digest/version checks, safe fallback and opt-in acceleration. Other apps inherit through tested updater release.
+- [ ] MRadio: low-power reconnection and buffer adaptation; no unnecessary dual-radio use.
+- [ ] AAYoutube: native controlled transports only; preserve WebView and Android Auto isolation.
+- [ ] MovieTogether and PixelCast: LAN streaming performance, no cellular routing of LAN traffic.
+- [ ] NetSpeed: passive per-network metrics within Android permissions; PBar: transfer estimation only.
+
+Existing experimental PRs must be reused, never push over active assistants' work, never merge stable without explicit owner approval. No full Android engine or consuming app integration is claimed by this initial scaffold.

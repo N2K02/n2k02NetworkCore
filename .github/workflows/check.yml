@@ -1,0 +1,15 @@
+name: Rust checks
+on:
+  pull_request:
+  push:
+    branches: [experimental]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: cargo +1.85.1 test
+      - run: cargo +1.85.1 build --release

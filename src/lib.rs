@@ -2,6 +2,9 @@
 //! Android socket transport, JNI and persistent budgets are not implemented yet.
 #![forbid(unsafe_code)]
 
+pub mod transfer;
+pub mod http;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BoostPolicy {
     pub opted_in: bool,

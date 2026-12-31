@@ -57,3 +57,38 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_cache(
     let Ok(Some(p))=result else{return std::ptr::null_mut()};
     env.new_string(p.to_string_lossy()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+use jni::objects::{JObject,JValue};
+use std::io;
+fn io_bad()->io::Error{io::ErrorKind::Other.into()}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_download(
+    mut env:JNIEnv,_:JClass,root:JString,stage:JString,total:jlong,etag:JString,sha:JString,
+    workers:jint,bridge:JObject
+)->jstring{
+    if total<=0||!(1..=8).contains(&workers){return std::ptr::null_mut()}
+    let Ok(root)=env.get_string(&root).map(String::from)else{return std::ptr::null_mut()};
+    let Ok(stage)=env.get_string(&stage).map(String::from)else{return std::ptr::null_mut()};
+    let Ok(tag)=env.get_string(&etag).map(String::from)else{return std::ptr::null_mut()};
+    let Ok(sha)=env.get_string(&sha).map(String::from)else{return std::ptr::null_mut()};
+    let Ok(vm)=env.get_java_vm()else{return std::ptr::null_mut()};
+    let Ok(bridge)=env.new_global_ref(bridge)else{return std::ptr::null_mut()};
+    let result=n2k02_network_core::download::download(Path::new(&root),Path::new(&stage),total as u64,&tag,&sha,workers as usize,
+        |i,s|{
+            let mut e=vm.attach_current_thread().map_err(|_|io_bad())?;
+            let value=e.call_method(bridge.as_obj(),"fetch","(IJJ)Ljava/lang/String;",
+                &[JValue::Int(i as jint),JValue::Long(s.start as jlong),JValue::Long(s.end as jlong)]);
+            let value=match value{Ok(v)=>v,Err(_)=>{let _=e.exception_clear();return Err(io_bad())}};
+            let obj=value.l().map_err(|_|io_bad())?;
+            if obj.is_null(){return Err(io_bad())}
+            let str=JString::from(obj);
+            let path=e.get_string(&str).map(String::from).map_err(|_|io_bad())?;
+            Ok(std::path::PathBuf::from(path))
+        },||{
+            if let Ok(mut e)=vm.attach_current_thread(){
+                if e.call_method(bridge.as_obj(),"abort","()V",&[]).is_err(){let _=e.exception_clear();}
+            }
+        });
+    let Ok(path)=result else{return std::ptr::null_mut()};
+    env.new_string(path.to_string_lossy()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}

@@ -109,3 +109,5 @@ mod tests {
 }
 
 pub mod durable;
+
+pub mod download;

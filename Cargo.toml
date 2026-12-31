@@ -7,6 +7,9 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+sha2 = "=0.10.9"
+
 [profile.release]
 lto = true
 codegen-units = 1

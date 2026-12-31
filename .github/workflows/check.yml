@@ -45,7 +45,15 @@ jobs:
           gradle-version: '8.10.2'
       - run: rustup toolchain install 1.85.1 --profile minimal
       - run: rustup target add --toolchain 1.85.1 aarch64-linux-android x86_64-linux-android
-      - run: "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;28.2.13676358"
+      - name: Locate Android SDK tools
+        shell: bash
+        run: |
+          set -eu
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          test -n "$manager"
+          "$manager" "platforms;android-35" "ndk;28.2.13676358"
       - run: bash android/build-native.sh
       - run: gradle -p android :core:testDebugUnitTest :core:assembleRelease
       - uses: actions/upload-artifact@v4

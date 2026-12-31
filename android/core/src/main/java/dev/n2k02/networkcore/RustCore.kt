@@ -2,6 +2,9 @@ package dev.n2k02.networkcore
 
 internal object RustCore {
     init { System.loadLibrary("n2k02_network_jni") }
+    @JvmStatic external fun reserve(dir: String, date: String, bytes: Long, daily: Long, monthly: Long): Boolean
+    @JvmStatic external fun hash(path: String): String?
+    @JvmStatic external fun cache(dir: String, sha: String, size: Long, limit: Long, source: String): String?
     @JvmStatic external fun plan(size: Long, parts: Int, min: Long): LongArray?
     @JvmStatic external fun validate(status: Int, range: String, length: Long,
         encoding: String, start: Long, end: Long, total: Long, etag: String,

@@ -41,11 +41,13 @@ object RangeTransfer {
      * The staging directory must be private and exclusively host-owned.
      */
     fun fetch(network: Network, url: URL, span: ByteSpan, total: Long, etag: String,
-              stagingDirectory: File, cancellation: TransferCancellation): File {
+              stagingDirectory: File, cancellation: TransferCancellation,
+              policyCheck: () -> Unit = {}): File {
         require(url.protocol.equals("https", true) && url.userInfo == null)
         require(span.end <= total && etag.length in 2..1024)
         require(stagingDirectory.isDirectory)
         cancellation.check()
+        policyCheck()
         val connection = network.openConnection(url) as? HttpsURLConnection
             ?: throw IOException("HTTPS connection required")
         var output: File? = null
@@ -59,6 +61,7 @@ object RangeTransfer {
             connection.setRequestProperty("Range", "bytes=${span.start}-${span.end - 1}")
             connection.setRequestProperty("If-Range", etag)
             cancellation.check()
+            policyCheck()
             val status = connection.responseCode
             fun header(name: String): String? {
                 val values = connection.headerFields.entries
@@ -77,12 +80,13 @@ object RangeTransfer {
             output = file
             FileOutputStream(file).use { stream ->
                 connection.inputStream.use { input ->
-                    copyExact(input, stream, span.length, cancellation::check)
+                    copyExact(input, stream, span.length) { cancellation.check(); policyCheck() }
                 }
                 cancellation.check()
                 stream.fd.sync()
             }
             cancellation.check()
+            policyCheck()
             output = null
             return file
         } finally {

@@ -15,3 +15,5 @@
 Existing experimental PRs must be reused, never push over active assistants' work, never merge stable without explicit owner approval. No full Android engine or consuming app integration is claimed by this initial scaffold.
 
 Additional experimental primitives: strict response metadata, work leasing, bounded body staging and resume journal encoding/validation. These are not an operational Android downloader; persistent file ownership, HTTP transport, identity/digest verification, atomic publication and Android routing still require integration.
+
+Android transport prototype: `android-socket/` is an isolated Rust crate exposing per-network DNS and TCP socket binding, with bounded TCP connection timeouts and no process-wide binding. The core network generation gate prevents stale results from being accepted. The native prototype is not wired to Kotlin, TLS, cancellation of open sockets or an app; do not enable cellular transfers with it yet.

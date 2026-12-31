@@ -13,3 +13,22 @@ jobs:
       - run: rustup toolchain install 1.85.1 --profile minimal
       - run: cargo +1.85.1 test
       - run: cargo +1.85.1 build --release
+  android-socket:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: rustup target add --toolchain 1.85.1 aarch64-linux-android x86_64-linux-android
+      - run: cargo +1.85.1 check --manifest-path android-socket/Cargo.toml --target aarch64-linux-android
+      - run: cargo +1.85.1 check --manifest-path android-socket/Cargo.toml --target x86_64-linux-android
+      - name: Build native Android static archives
+        shell: bash
+        run: |
+          set -eu
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          test -n "$ndk"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$bin/x86_64-linux-android26-clang"
+          cargo +1.85.1 build --release --manifest-path android-socket/Cargo.toml --target aarch64-linux-android
+          cargo +1.85.1 build --release --manifest-path android-socket/Cargo.toml --target x86_64-linux-android

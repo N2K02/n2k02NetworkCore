@@ -1,0 +1,18 @@
+[package]
+name = "n2k02-android-socket"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "=0.2.172"
+socket2 = "=0.5.10"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+panic = "abort"

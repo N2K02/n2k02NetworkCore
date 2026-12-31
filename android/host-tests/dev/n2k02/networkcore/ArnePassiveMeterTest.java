@@ -9,7 +9,42 @@ public final class ArnePassiveMeterTest {
     static boolean rate(ArnePassiveMeter.Reading r,double down,double up){
         return r!=null&&r.state==ArnePassiveMeter.State.RATE&&r.downBps==down&&r.upBps==up;
     }
+    static boolean same(ArnePassiveMeter.Reading a,ArnePassiveMeter.Reading b){
+        if(a==null||b==null)return a==b;
+        return a.state==b.state && a.windowMs==b.windowMs &&
+            Double.doubleToLongBits(a.downBps)==Double.doubleToLongBits(b.downBps) &&
+            Double.doubleToLongBits(a.upBps)==Double.doubleToLongBits(b.upBps);
+    }
+    static void parity(){
+        ArnePassiveMeter.Window nativePreferred=new ArnePassiveMeter.Window();
+        ArnePassiveMeter.Window fallback=new ArnePassiveMeter.Window(false);
+        java.util.Random rng=new java.util.Random(1931L);
+        ArnePassiveMeter.Route[] routes={null,new ArnePassiveMeter.Route(null,false,false),
+            new ArnePassiveMeter.Route(1L,true,false),new ArnePassiveMeter.Route(1L,true,true),
+            new ArnePassiveMeter.Route(2L,true,false),new ArnePassiveMeter.Route(null,true,false)};
+        long rx=0,tx=0,now=0; ArnePassiveMeter.Route route=routes[2];
+        for(int i=0;i<100000;i++){
+            if(i%23==0)route=routes[rng.nextInt(routes.length)];
+            if(i%11==0)rx=0; else rx+=rng.nextInt(200000);
+            if(i%17==0)tx=0; else tx+=rng.nextInt(200000);
+            if(i%29==0)now=0; else now+=rng.nextInt(1500);
+            long x=i%31==0?-1:rx,y=i%37==0?-1:tx,t=i%41==0?-1:now;
+            if(i%43==0){nativePreferred.reset();fallback.reset();}
+            if(!same(nativePreferred.sample(route,x,y,t),fallback.sample(route,x,y,t)))
+                throw new AssertionError("parity fixture index "+i);
+        }
+        nativePreferred.reset();fallback.reset();
+        ArnePassiveMeter.Route hi=routes[2];
+        if(!same(nativePreferred.sample(hi,0,0,0),fallback.sample(hi,0,0,0))||
+           !same(nativePreferred.sample(hi,Long.MAX_VALUE,Long.MAX_VALUE,Long.MAX_VALUE),
+                 fallback.sample(hi,Long.MAX_VALUE,Long.MAX_VALUE,Long.MAX_VALUE)))
+            throw new AssertionError("extreme parity");
+        check(true,"100000 deterministic parity samples and extremes");
+    }
     public static void main(String[] args){
+        if(args.length>0 && "native".equals(args[0]))
+            check(ArnePassiveMeter.Window.nativeAvailable(),"required native JNI symbol");
+        parity();
         ArnePassiveMeter.Route wifi=new ArnePassiveMeter.Route(1L,true,false),
             vpn=new ArnePassiveMeter.Route(2L,true,true),offline=new ArnePassiveMeter.Route(null,false,false);
         ArnePassiveMeter.Window w=new ArnePassiveMeter.Window();

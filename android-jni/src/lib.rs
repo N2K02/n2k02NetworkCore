@@ -125,3 +125,26 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_liveRecoveryNative(
 }
 
 mod measurement_jni;
+
+// Stateless passive accounting. The Java owner retains baselines and one output array.
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_ArnePassiveNative_sampleNative(
+    env: JNIEnv, _: JClass, valid: jboolean, online: jboolean, vpn: jboolean, same: jboolean,
+    rx: jlong, tx: jlong, now: jlong, last_rx: jlong, last_tx: jlong, last_ms: jlong,
+    out: jni::objects::JDoubleArray,
+) -> jint {
+    use n2k02_network_core::passive::{sample,Reading};
+    match sample(valid!=JNI_FALSE,online!=JNI_FALSE,vpn!=JNI_FALSE,same!=JNI_FALSE,
+                 rx,tx,now,last_rx,last_tx,last_ms) {
+        Reading::Reset => 0,
+        Reading::Baseline => 1,
+        Reading::Hold => 2,
+        Reading::Rate{down_bps,up_bps} => {
+            if out.is_null() || env.get_array_length(&out).ok()!=Some(2) { return -1; }
+            if env.set_double_array_region(&out,0,&[down_bps,up_bps]).is_err() { return -1; }
+            3
+        },
+        Reading::Offline => 4,
+        Reading::Unsupported => 5,
+    }
+}

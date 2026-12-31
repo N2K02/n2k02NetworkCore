@@ -30,6 +30,12 @@ public final class SmokeActivity extends Activity {
         check(LiveRecoveryPolicy.INSTANCE.recovery(0,true).getRetryMs()==10000L, "thermal recovery");
         check(MeasurementLease.Companion.getAvailable(), "measurement JNI ABI");
         check(ArnePassiveMeter.counted(100L,200L) && !ArnePassiveMeter.counted(-1L,200L), "passive counters");
+        check(ArnePassiveMeter.Window.nativeAvailable(), "passive native JNI");
+        ArnePassiveMeter.Window window = new ArnePassiveMeter.Window();
+        ArnePassiveMeter.Route route = new ArnePassiveMeter.Route(1L,true,true);
+        check(window.sample(route,100L,100L,0L)==null,"passive native baseline");
+        ArnePassiveMeter.Reading rate=window.sample(route,1100L,2100L,1000L);
+        check(rate!=null&&rate.downBps==4000.0&&rate.upBps==8000.0,"passive native VPN compatibility");
         TextView v = new TextView(this);
         v.setText("ARNE_CORE_NATIVE_SMOKE_OK");
         setContentView(v);

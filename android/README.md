@@ -16,3 +16,21 @@ CI requires the exact normal AAR, all four ELF ABIs with 16 KiB alignment, a min
 Measurement leases provide separately scoped foreground explicit Wi-Fi, mobile or combined speed-test sessions, bounded payload reservations and per-link counters for received, sent and server-acknowledged payload. They use platform HTTPS and network-bound socket/DNS APIs, not playback worker heuristics, and do not automatically acquire a secondary network without explicit host consent and budget.
 
 Verified update transport uses publisher size and SHA-256, strict 206/strong validator preflight, bounded parallel segments, durable chunk identity and final digest verification. It reports only committed bytes, categorizes trust/cancellation/rate-limit/integrity failures, and supports a single full response without reopening when a server ignores Range. The host updater still verifies package, version and signing certificate before atomic APK publication. Secondary cellular spans require explicit foreground consent, current Android network policy and persisted payload reservations.
+
+### Native passive arithmetic (next experimental increment)
+
+The passive sampler now prefers an original dependency-free Rust arithmetic
+module inside the existing core JNI binary. The caller still owns the route
+snapshot and baseline; a single fixed output pair is reused, no native handles
+or new polling/network/permissions. Missing or incompatible JNI symbol falls
+back to the previous Java algorithm before baseline mutation. Android still owns
+counter acquisition, network identity/capabilities, permissions and timers.
+The VPN factor is the existing estimate, not measured split-route attribution.
+
+A native-required host test compares 100,000 deterministic samples, bit-for-bit
+floating output, state, windows and extreme counters against the managed path.
+The existing AAR minified smoke tests now require the real native symbol and
+check exact VPN sample output. Four-ABI compile and 4KiB/16KiB Android emulator
+checks are required for publication. Stripped Linux x86_64 library comparison
+is 452,880 B before/after, gzip -9 222,642 -> 222,842 B; this is not APK size,
+Android CPU, RAM or battery evidence.

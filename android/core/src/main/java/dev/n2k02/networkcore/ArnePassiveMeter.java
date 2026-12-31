@@ -38,13 +38,35 @@ public final class ArnePassiveMeter {
 
     /** Same-owner-thread window over cumulative counters, not an active speed test. */
     public static final class Window {
+        private final boolean preferNative;
+        private final double[] nativeOutput;
         private Route lastRoute;
+        public Window(){this(true);}
+        Window(boolean preferNative){this.preferNative=preferNative; nativeOutput=preferNative?new double[2]:null;}
+        public static boolean nativeAvailable(){return ArnePassiveNative.available();}
         private long lastRx=-1,lastTx=-1,lastMs;
         public void reset(){lastRoute=null;lastRx=-1;lastTx=-1;lastMs=0;}
         private void baseline(Route route,long rx,long tx,long now){
             lastRoute=route;lastRx=rx;lastTx=tx;lastMs=now;
         }
         public Reading sample(Route route,long rx,long tx,long now) {
+            if(preferNative) {
+                int action=ArnePassiveNative.sample(route!=null,route!=null&&route.online,route!=null&&route.vpn,
+                    route!=null&&route.equals(lastRoute),rx,tx,now,lastRx,lastTx,lastMs,nativeOutput);
+                switch(action) {
+                    case 0: reset(); return null;
+                    case 1: baseline(route,rx,tx,now); return null;
+                    case 2: return null;
+                    case 3:
+                        long elapsed=now-lastMs;
+                        baseline(route,rx,tx,now);
+                        return new Reading(nativeOutput[0],nativeOutput[1],State.RATE,elapsed);
+                    case 4: reset(); return new Reading(0.0,0.0,State.OFFLINE,0);
+                    case 5: reset(); return new Reading(Double.NaN,Double.NaN,State.UNSUPPORTED,0);
+                    // Incompatible/missing JNI symbol falls back before baseline changes.
+                    default: break;
+                }
+            }
             if(route==null||now<0){reset();return null;}
             Reading unavailable=withoutMeasuring(route.online,rx,tx);
             if(unavailable!=null){reset();return unavailable;}

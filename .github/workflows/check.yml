@@ -17,7 +17,8 @@ jobs:
       - run: rustup toolchain install 1.85.1 --profile minimal
       - run: cargo +1.85.1 test --locked
       - run: cargo +1.85.1 build --locked --release
-      - run: bash android/run-http-host-tests.sh
+      - run: cargo +1.85.1 build --locked --release --manifest-path android-jni/Cargo.toml
+      - run: ARNE_NATIVE_TEST_LIBRARY_PATH="$PWD/android-jni/target/release" bash android/run-http-host-tests.sh
       - run: bash android/host-tests/run-measurement-host-tests.sh
   android-socket:
     runs-on: ubuntu-latest
@@ -119,10 +120,23 @@ jobs:
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"; tools="$sdk/cmdline-tools/latest/bin"
           image="system-images;android-35;${{ matrix.image }};x86_64"
           "$tools/sdkmanager" --install emulator platform-tools "$image"
-          echo no | "$tools/avdmanager" create avd -n arnecore -k "$image" -d pixel_7
+          # The successful LAN smoke uses this explicit, per-runner AVD home.
+          # The emulator and avdmanager must agree on the ini and data location.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$tools/avdmanager" create avd -n arnecore -k "$image" -d pixel_7 -p "$ANDROID_AVD_HOME/arnecore.avd"
+          test -f "$ANDROID_AVD_HOME/arnecore.ini"
+          test -f "$ANDROID_AVD_HOME/arnecore.avd/config.ini"
+          "$tools/avdmanager" list avd -c | grep -Fx arnecore
+          "$sdk/emulator/emulator" -list-avds | grep -Fx arnecore
           nohup "$sdk/emulator/emulator" -avd arnecore -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 > "$RUNNER_TEMP/arne-core-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
           adb="$sdk/platform-tools/adb"; ready=0
           for _ in $(seq 160); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo "Emulator exited before boot"; tail -80 "$RUNNER_TEMP/arne-core-emulator.log"; exit 1
+            fi
             if [ "$(timeout 10 "$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then ready=1; break; fi
             sleep 3
           done

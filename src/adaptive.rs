@@ -1,7 +1,7 @@
 //! Deterministic network selection from caller-provided *actual* transfer evidence.
 //! Advisory only: this module acquires no networks, opens no sockets, uses no
 //! persistent identifiers, and never authorizes a transfer or reserves a quota.
-pub const STATE_LEN: usize = 24;
+pub const STATE_LEN: usize = 27;
 const MAX_KBPS: u64 = 100_000_000;
 const MAX_HEADER_MS: u64 = 60_000;
 const FRESH_MS: u64 = 60_000;
@@ -220,16 +220,17 @@ struct Metric {
     error_permille: u64,
     samples: u64,
     last_ms: u64,
+    last_success_ms: u64,
 }
 fn ewma(old: u64, new: u64) -> u64 {
     (old * 3 + new + 2) / 4
 }
 impl Metric {
     fn fresh(self, now: u64) -> bool {
-        self.samples >= 2 && now >= self.last_ms && now - self.last_ms <= FRESH_MS
+        self.samples >= 2 && now >= self.last_success_ms && now - self.last_success_ms <= FRESH_MS
     }
     fn has_sample(self, now: u64) -> bool {
-        self.samples > 0 && now >= self.last_ms && now - self.last_ms <= FRESH_MS
+        self.samples > 0 && now >= self.last_success_ms && now - self.last_success_ms <= FRESH_MS
     }
     fn score(self, now: u64) -> u64 {
         if !self.fresh(now) {
@@ -280,6 +281,7 @@ impl Metric {
             self.error_permille = ewma(self.error_permille, 0);
         }
         self.last_ms = o.now_ms;
+        self.last_success_ms = o.now_ms;
         true
     }
 }
@@ -531,39 +533,41 @@ impl Selector {
     pub fn encode(self) -> [i64; STATE_LEN] {
         let mut a = [0; STATE_LEN];
         for (i, m) in self.metrics.iter().enumerate() {
-            let j = i * 5;
+            let j = i * 6;
             a[j] = m.kbps as i64;
             a[j + 1] = m.header_ms as i64;
             a[j + 2] = m.error_permille as i64;
             a[j + 3] = m.samples as i64;
             a[j + 4] = m.last_ms.min(i64::MAX as u64) as i64;
+            a[j + 5] = m.last_success_ms.min(i64::MAX as u64) as i64;
         }
-        a[15] = self.current as i64;
-        a[16] = self.challenger as i64;
-        a[17] = self.votes as i64;
-        a[18] = self.changed_ms.min(i64::MAX as u64) as i64;
-        a[19] = self.last_decide_ms.min(i64::MAX as u64) as i64;
-        a[20] = self.revision.min(i64::MAX as u64) as i64;
-        a[21] = self.voted_revision.min(i64::MAX as u64) as i64;
+        a[18] = self.current as i64;
+        a[19] = self.challenger as i64;
+        a[20] = self.votes as i64;
+        a[21] = self.changed_ms.min(i64::MAX as u64) as i64;
+        a[22] = self.last_decide_ms.min(i64::MAX as u64) as i64;
+        a[23] = self.revision.min(i64::MAX as u64) as i64;
+        a[24] = self.voted_revision.min(i64::MAX as u64) as i64;
         a
     }
     pub fn decode(a: [i64; STATE_LEN]) -> Option<Self> {
         if a.iter().any(|&v| v < 0)
-            || a[22] != 0
-            || a[23] != 0
-            || a[17] > 3
-            || a[18] > a[19]
-            || a[21] > a[20]
+            || a[25] != 0
+            || a[26] != 0
+            || a[20] > 3
+            || a[21] > a[22]
+            || a[24] > a[23]
         {
             return None;
         }
         let mut metrics = [Metric::default(); 3];
         for (i, m) in metrics.iter_mut().enumerate() {
-            let j = i * 5;
+            let j = i * 6;
             if a[j] as u64 > MAX_KBPS
                 || a[j + 1] as u64 > MAX_HEADER_MS
                 || a[j + 2] > 1000
                 || a[j + 3] > 8
+                || a[j + 5] > a[j + 4]
             {
                 return None;
             }
@@ -573,17 +577,18 @@ impl Selector {
                 error_permille: a[j + 2] as u64,
                 samples: a[j + 3] as u64,
                 last_ms: a[j + 4] as u64,
+                last_success_ms: a[j + 5] as u64,
             };
         }
         Some(Self {
             metrics,
-            current: Route::from(a[15])?,
-            challenger: Route::from(a[16])?,
-            votes: a[17] as u64,
-            changed_ms: a[18] as u64,
-            last_decide_ms: a[19] as u64,
-            revision: a[20] as u64,
-            voted_revision: a[21] as u64,
+            current: Route::from(a[18])?,
+            challenger: Route::from(a[19])?,
+            votes: a[20] as u64,
+            changed_ms: a[21] as u64,
+            last_decide_ms: a[22] as u64,
+            revision: a[23] as u64,
+            voted_revision: a[24] as u64,
         })
     }
 }
@@ -852,5 +857,33 @@ mod tests {
             )
             .warm_secondary
         );
+    }
+    #[test]
+    fn stale_success_cannot_be_refreshed_by_failure() {
+        let mut s = Selector::default();
+        let p = opt();
+        s.select(p, 0);
+        sample(&mut s, Route::Wifi, 12_000, 1000);
+        sample(&mut s, Route::Wifi, 12_000, 2000);
+        sample(&mut s, Route::Mobile, 12_000, 3000);
+        sample(&mut s, Route::Mobile, 12_000, 4000);
+        s.select(p, 4000);
+        sample(&mut s, Route::Wifi, 12_000, 11_001);
+        assert_eq!(s.select(p, 11_001).route, Route::Dual);
+        sample(&mut s, Route::Wifi, 12_000, 80_000);
+        assert!(s.observe(Observation {
+            route: Route::Mobile,
+            bytes: 0,
+            elapsed_ms: 1000,
+            header_ms: 0,
+            now_ms: 80_001,
+            outcome: Outcome::TransportFailure
+        }));
+        assert!(!s.metric(Route::Mobile).fresh(80_001));
+        assert_eq!(s.select(p, 80_001).route, Route::Wifi);
+        sample(&mut s, Route::Mobile, 12_000, 81_000);
+        assert!(!s.metric(Route::Mobile).fresh(81_000));
+        sample(&mut s, Route::Mobile, 12_000, 82_000);
+        assert!(s.metric(Route::Mobile).fresh(82_000));
     }
 }

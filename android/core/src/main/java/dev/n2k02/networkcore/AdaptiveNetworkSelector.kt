@@ -66,7 +66,7 @@ data class AdaptiveDecision(
  * Caller must reset at network generation changes; monotonic rollback also resets in Rust.
  */
 class AdaptiveNetworkSelector {
-    private val state = LongArray(24)
+    private val state = LongArray(27)
     private var native = RustCore.available
     @Synchronized fun reset() { state.fill(0L) }
 

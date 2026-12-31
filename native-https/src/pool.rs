@@ -49,7 +49,7 @@ impl SessionPool{
             idle.retain(|c|c.used.elapsed()<Duration::from_secs(20)&&c.requests<32);
             idle.pop()
         };
-        let mut conn=match previous{Some(c)=>c,None=>self.connect(cancel,&resolve()?)};
+        let mut conn=match previous{Some(c)=>c,None=>self.connect(cancel,&resolve()?)?};
         self.check(cancel)?;
         conn.reader.get_mut().write_all(request.as_bytes())?;
         conn.reader.get_mut().flush()?;

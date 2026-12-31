@@ -8,6 +8,7 @@ pub mod body;
 pub mod resume;
 pub mod network;
 pub mod storage;
+pub mod parallel;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BoostPolicy {

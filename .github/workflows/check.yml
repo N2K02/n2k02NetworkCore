@@ -60,3 +60,21 @@ jobs:
         with:
           name: experimental-networkcore-aar
           path: android/core/build/outputs/aar/*.aar
+  native-https:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: cargo +1.85.1 test --manifest-path native-https/Cargo.toml
+      - run: rustup target add --toolchain 1.85.1 aarch64-linux-android x86_64-linux-android
+      - shell: bash
+        run: |
+          set -eu
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export CC_x86_64_linux_android="$bin/x86_64-linux-android26-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export AR_x86_64_linux_android="$bin/llvm-ar"
+          cargo +1.85.1 check --manifest-path native-https/Cargo.toml --target aarch64-linux-android
+          cargo +1.85.1 check --manifest-path native-https/Cargo.toml --target x86_64-linux-android

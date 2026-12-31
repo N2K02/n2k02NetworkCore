@@ -5,6 +5,8 @@ use std::{io::{self,BufRead,BufReader,Read,Write},sync::Arc};
 use n2k02_network_core::{Span,http,parallel::Cancel};
 use rustls::{ClientConfig,ClientConnection,StreamOwned,pki_types::ServerName};
 
+pub mod sockets;
+
 fn invalid()->io::Error{io::ErrorKind::InvalidData.into()}
 fn safe_host(s:&str)->bool{
     !s.is_empty()&&s.len()<=253&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'.'||b==b'-')
@@ -73,13 +75,16 @@ pub fn fetch_on_stream<S:Read+Write,W:Write>(stream:S,config:Arc<ClientConfig>,
     response(tls,out,span,total,etag,cancel)
 }
 #[cfg(target_os="android")]
-pub fn fetch_android<W:Write>(handle:u64,config:Arc<ClientConfig>,host:&str,path:&str,
+pub fn fetch_android<W:Write>(handle:u64,registry:&sockets::Registry,config:Arc<ClientConfig>,host:&str,path:&str,
     span:Span,total:u64,etag:&str,out:W,cancel:&Cancel)->io::Result<u64>{
     cancel.check()?;
     request(host,path,span,etag)?;
+    registry.check()?;
     let addresses=n2k02_android_socket::resolve(handle,host,443)?;
     cancel.check()?;
+    registry.check()?;
     let stream=n2k02_android_socket::connect(handle,&addresses,std::time::Duration::from_secs(10))?;
+    let _lease=registry.register(&stream)?;
     cancel.check()?;
     fetch_on_stream(stream,config,host,path,span,total,etag,out,cancel)
 }

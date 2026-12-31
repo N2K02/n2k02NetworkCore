@@ -3,7 +3,7 @@
 use super::{invalid,request_with_connection,response_buffered,sockets};
 use n2k02_network_core::{Span,parallel::Cancel};
 use rustls::{ClientConfig,ClientConnection,StreamOwned,pki_types::ServerName};
-use std::{io::{self,BufReader,Write},net::TcpStream,sync::{Arc,Mutex},time::{Duration,Instant}};
+use std::{io::{self,BufReader,Write},net::{TcpStream,SocketAddr},sync::{Arc,Mutex},time::{Duration,Instant}};
 struct Connection{
     reader:BufReader<StreamOwned<ClientConnection,TcpStream>>,
     _lease:sockets::OwnedLease,
@@ -21,11 +21,11 @@ impl SessionPool{
         Ok(Self{handle,host:host.into(),config,registry:Arc::new(sockets::Registry::default()),idle:Mutex::new(Vec::new())})
     }
     fn check(&self,cancel:&Cancel)->io::Result<()>{cancel.check()?;self.registry.check()}
-    fn connect(&self,cancel:&Cancel)->io::Result<Connection>{
+    fn connect(&self,cancel:&Cancel,addresses:&[SocketAddr])->io::Result<Connection>{
         self.check(cancel)?;
-        let addresses=n2k02_android_socket::resolve(self.handle,&self.host,443)?;
+        if addresses.is_empty()||addresses.len()>16||addresses.iter().any(|a|a.port()!=443){return Err(invalid())}
         self.check(cancel)?;
-        let stream=n2k02_android_socket::connect_checked(self.handle,&addresses,Duration::from_secs(10),||self.check(cancel))?;
+        let stream=n2k02_android_socket::connect_checked(self.handle,addresses,Duration::from_secs(10),||self.check(cancel))?;
         let lease=self.registry.register_owned(&stream)?;
         let name=ServerName::try_from(self.host.clone()).map_err(|_|invalid())?;
         let tls=ClientConnection::new(self.config.clone(),name).map_err(|_|invalid())?;
@@ -34,6 +34,14 @@ impl SessionPool{
     /// Caller owns unpublished output and must discard it on any error. A
     /// failed/stale pooled connection is never retried into the same writer.
     pub fn fetch<W:Write>(&self,path:&str,span:Span,total:u64,etag:&str,out:W,cancel:&Cancel)->io::Result<u64>{
+        self.fetch_with(path,span,total,etag,out,cancel,||n2k02_android_socket::resolve(self.handle,&self.host,443))
+    }
+    /// DNS results must come from this exact Network and origin. Android's cancellable
+    /// DnsResolver bridge supplies them; no implicit/default-network DNS fallback.
+    pub fn fetch_resolved<W:Write>(&self,path:&str,span:Span,total:u64,etag:&str,out:W,cancel:&Cancel,addresses:&[SocketAddr])->io::Result<u64>{
+        self.fetch_with(path,span,total,etag,out,cancel,||Ok(addresses.to_vec()))
+    }
+    fn fetch_with<W:Write,F:FnOnce()->io::Result<Vec<SocketAddr>>>(&self,path:&str,span:Span,total:u64,etag:&str,out:W,cancel:&Cancel,resolve:F)->io::Result<u64>{
         self.check(cancel)?;
         let request=request_with_connection(&self.host,path,span,etag,true)?;
         let previous={
@@ -41,7 +49,7 @@ impl SessionPool{
             idle.retain(|c|c.used.elapsed()<Duration::from_secs(20)&&c.requests<32);
             idle.pop()
         };
-        let mut conn=match previous{Some(c)=>c,None=>self.connect(cancel)?};
+        let mut conn=match previous{Some(c)=>c,None=>self.connect(cancel,&resolve()?)};
         self.check(cancel)?;
         conn.reader.get_mut().write_all(request.as_bytes())?;
         conn.reader.get_mut().flush()?;

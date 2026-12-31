@@ -1,0 +1,19 @@
+[package]
+name = "n2k02-native-tls-lab"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
+n2k02-network-core = { path = ".." }
+n2k02-native-https = { path = "../native-https" }
+rustls = { version = "=0.23.27", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-platform-verifier = "=0.6.2"
+rustls-platform-verifier-android = "=0.1.1"
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+panic = "abort"

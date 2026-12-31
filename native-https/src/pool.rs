@@ -1,0 +1,65 @@
+//! One origin, one explicit Android Network, one immutable TLS trust config.
+//! A pool never shares sockets across trust contexts, network handles or sessions.
+use super::{invalid,request_with_connection,response_buffered,sockets};
+use n2k02_network_core::{Span,parallel::Cancel};
+use rustls::{ClientConfig,ClientConnection,StreamOwned,pki_types::ServerName};
+use std::{io::{self,BufReader,Write},net::TcpStream,sync::{Arc,Mutex},time::{Duration,Instant}};
+struct Connection{
+    reader:BufReader<StreamOwned<ClientConnection,TcpStream>>,
+    _lease:sockets::OwnedLease,
+    used:Instant,
+    requests:u8,
+}
+pub struct SessionPool{
+    handle:u64,host:String,config:Arc<ClientConfig>,
+    registry:Arc<sockets::Registry>,idle:Mutex<Vec<Connection>>,
+}
+impl SessionPool{
+    pub fn new(handle:u64,host:&str,config:Arc<ClientConfig>)->io::Result<Self>{
+        if handle==0||!super::safe_host(host)||config.alpn_protocols.iter().any(|p|p.as_slice()!=b"http/1.1"){return Err(invalid())}
+        ServerName::try_from(host.to_owned()).map_err(|_|invalid())?;
+        Ok(Self{handle,host:host.into(),config,registry:Arc::new(sockets::Registry::default()),idle:Mutex::new(Vec::new())})
+    }
+    fn check(&self,cancel:&Cancel)->io::Result<()>{cancel.check()?;self.registry.check()}
+    fn connect(&self,cancel:&Cancel)->io::Result<Connection>{
+        self.check(cancel)?;
+        let addresses=n2k02_android_socket::resolve(self.handle,&self.host,443)?;
+        self.check(cancel)?;
+        let stream=n2k02_android_socket::connect_checked(self.handle,&addresses,Duration::from_secs(10),||self.check(cancel))?;
+        let lease=self.registry.register_owned(&stream)?;
+        let name=ServerName::try_from(self.host.clone()).map_err(|_|invalid())?;
+        let tls=ClientConnection::new(self.config.clone(),name).map_err(|_|invalid())?;
+        Ok(Connection{reader:BufReader::with_capacity(16384,StreamOwned::new(tls,stream)),_lease:lease,used:Instant::now(),requests:0})
+    }
+    /// Caller owns unpublished output and must discard it on any error. A
+    /// failed/stale pooled connection is never retried into the same writer.
+    pub fn fetch<W:Write>(&self,path:&str,span:Span,total:u64,etag:&str,out:W,cancel:&Cancel)->io::Result<u64>{
+        self.check(cancel)?;
+        let request=request_with_connection(&self.host,path,span,etag,true)?;
+        let previous={
+            let mut idle=self.idle.lock().map_err(|_|invalid())?;
+            idle.retain(|c|c.used.elapsed()<Duration::from_secs(20)&&c.requests<32);
+            idle.pop()
+        };
+        let mut conn=match previous{Some(c)=>c,None=>self.connect(cancel)?};
+        self.check(cancel)?;
+        conn.reader.get_mut().write_all(request.as_bytes())?;
+        conn.reader.get_mut().flush()?;
+        let (n,reuse)=response_buffered(&mut conn.reader,out,span,total,etag,cancel)?;
+        self.check(cancel)?;
+        conn.requests+=1;conn.used=Instant::now();
+        if reuse&&conn.requests<32{
+            let mut idle=self.idle.lock().map_err(|_|invalid())?;
+            self.check(cancel)?;
+            if idle.len()<4{idle.push(conn);}
+        }
+        Ok(n)
+    }
+    /// Interrupt all connected reads and prevent new leases, including idle.
+    /// Android synchronous DNS is still not interruptible.
+    pub fn revoke(&self){
+        self.registry.revoke();
+        self.idle.lock().unwrap_or_else(|e|e.into_inner()).clear();
+    }
+}
+impl Drop for SessionPool{fn drop(&mut self){self.revoke();}}

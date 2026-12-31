@@ -84,12 +84,19 @@ mod android {
     /// Route a newly created socket before connecting. A failed bind never
     /// falls back to the default network. Timeout covers TCP, not DNS.
     pub fn connect(handle: u64, addresses: &[SocketAddr], timeout: Duration) -> io::Result<TcpStream> {
+        connect_checked(handle,addresses,timeout,||Ok(()))
+    }
+
+    /// Poll in short intervals so policy revocation can interrupt TCP connect.
+    pub fn connect_checked<F:Fn()->io::Result<()>>(handle:u64,addresses:&[SocketAddr],timeout:Duration,check:F)->io::Result<TcpStream>{
+        check()?;
         if handle == 0 || timeout.is_zero() || timeout > Duration::from_secs(30) || addresses.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let start = Instant::now();
         let mut last = io::Error::from(io::ErrorKind::TimedOut);
         for addr in addresses.iter().take(16) {
+            check()?;
             let remaining = timeout.saturating_sub(start.elapsed());
             if remaining.is_zero() { break; }
             let socket = Socket::new(Domain::for_address(*addr), Type::STREAM, Some(Protocol::TCP))?;
@@ -97,13 +104,32 @@ mod android {
             if unsafe { android_setsocknetwork(handle, socket.as_raw_fd()) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-            match socket.connect_timeout(&(*addr).into(), remaining.min(Duration::from_secs(3))) {
-                Ok(()) => {
-                    socket.set_read_timeout(Some(Duration::from_secs(15)))?;
-                    socket.set_write_timeout(Some(Duration::from_secs(15)))?;
-                    return Ok(socket.into());
+            socket.set_nonblocking(true)?;
+            let attempt=Instant::now();
+            let budget=remaining.min(Duration::from_secs(3));
+            let connected=match socket.connect(&(*addr).into()){
+                Ok(())=>true,
+                Err(e) if matches!(e.raw_os_error(),Some(libc::EINPROGRESS)|Some(libc::EALREADY)|Some(libc::EINTR))=>{
+                    loop{
+                        check()?;
+                        let left=budget.saturating_sub(attempt.elapsed());
+                        if left.is_zero(){last=io::ErrorKind::TimedOut.into();break false}
+                        let mut p=libc::pollfd{fd:socket.as_raw_fd(),events:libc::POLLOUT,revents:0};
+                        // SAFETY: valid single pollfd and socket remains owned.
+                        let n=unsafe{libc::poll(&mut p,1,left.as_millis().clamp(1,100) as i32)};
+                        if n<0{let e=io::Error::last_os_error();if e.kind()==io::ErrorKind::Interrupted{continue}last=e;break false}
+                        if n==0{continue}
+                        match socket.take_error()?{Some(e)=>{last=e;break false},None=>break socket.peer_addr().is_ok()}
+                    }
                 }
-                Err(e) => last = e,
+                Err(e)=>{last=e;false}
+            };
+            if connected{
+                check()?;
+                socket.set_nonblocking(false)?;
+                socket.set_read_timeout(Some(Duration::from_secs(15)))?;
+                socket.set_write_timeout(Some(Duration::from_secs(15)))?;
+                return Ok(socket.into());
             }
         }
         Err(last)
@@ -111,4 +137,4 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{connect, resolve};
+pub use android::{connect, connect_checked, resolve};

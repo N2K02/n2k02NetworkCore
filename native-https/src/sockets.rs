@@ -1,25 +1,28 @@
 //! Session-scoped connected socket revocation. DNS and TCP connect are not
 //! interrupted by this registry; registration fails closed after revocation.
-use std::{collections::HashMap,io,net::{Shutdown,TcpStream},sync::Mutex};
+use std::{collections::HashMap,io,net::{Shutdown,TcpStream},sync::{Arc,Mutex}};
 #[derive(Default)]
 struct State{closed:bool,next:u64,sockets:HashMap<u64,TcpStream>}
 #[derive(Default)]
 pub struct Registry{state:Mutex<State>}
 pub struct Lease<'a>{registry:&'a Registry,id:u64}
+pub struct OwnedLease{registry:Arc<Registry>,id:u64}
 fn stopped()->io::Error{io::ErrorKind::Interrupted.into()}
 impl Registry{
     pub fn check(&self)->io::Result<()>{
         let s=self.state.lock().map_err(|_|stopped())?;
         if s.closed{Err(stopped())}else{Ok(())}
     }
-    pub fn register(&self,stream:&TcpStream)->io::Result<Lease<'_>>{
+    fn insert(&self,stream:&TcpStream)->io::Result<u64>{
         let mut s=self.state.lock().map_err(|_|stopped())?;
         if s.closed{let _=stream.shutdown(Shutdown::Both);return Err(stopped())}
         if s.sockets.len()>=32{return Err(io::ErrorKind::WouldBlock.into())}
         let id=s.next.checked_add(1).ok_or_else(stopped)?;
         s.next=id;s.sockets.insert(id,stream.try_clone()?);
-        Ok(Lease{registry:self,id})
+        Ok(id)
     }
+    pub fn register(&self,stream:&TcpStream)->io::Result<Lease<'_>>{Ok(Lease{registry:self,id:self.insert(stream)?})}
+    pub fn register_owned(self:&Arc<Self>,stream:&TcpStream)->io::Result<OwnedLease>{Ok(OwnedLease{registry:self.clone(),id:self.insert(stream)?})}
     pub fn revoke(&self){
         let mut s=self.state.lock().unwrap_or_else(|e|e.into_inner());
         s.closed=true;
@@ -27,6 +30,9 @@ impl Registry{
     }
 }
 impl Drop for Lease<'_>{
+    fn drop(&mut self){self.registry.state.lock().unwrap_or_else(|e|e.into_inner()).sockets.remove(&self.id);}
+}
+impl Drop for OwnedLease{
     fn drop(&mut self){self.registry.state.lock().unwrap_or_else(|e|e.into_inner()).sockets.remove(&self.id);}
 }
 impl Drop for Registry{fn drop(&mut self){self.revoke()}}

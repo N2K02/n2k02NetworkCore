@@ -12,6 +12,12 @@ import dev.n2k02.networkcore.LiveRecoveryPolicy;
 import dev.n2k02.networkcore.LivePolicyBackend;
 import dev.n2k02.networkcore.ArnePassiveMeter;
 import dev.n2k02.networkcore.MeasurementLease;
+import dev.n2k02.networkcore.AdaptiveNetworkSelector;
+import dev.n2k02.networkcore.AdaptivePolicy;
+import dev.n2k02.networkcore.AdaptiveMode;
+import dev.n2k02.networkcore.AdaptiveRoute;
+import dev.n2k02.networkcore.AdaptiveOutcome;
+import dev.n2k02.networkcore.AdaptiveBackend;
 
 /** Exercises native calls via the actual minified consumer of the published AAR. */
 public final class SmokeActivity extends Activity {
@@ -36,6 +42,15 @@ public final class SmokeActivity extends Activity {
         check(window.sample(route,100L,100L,0L)==null,"passive native baseline");
         ArnePassiveMeter.Reading rate=window.sample(route,1100L,2100L,1000L);
         check(rate!=null&&rate.downBps==4000.0&&rate.upBps==8000.0,"passive native VPN compatibility");
+        AdaptiveNetworkSelector adaptive = new AdaptiveNetworkSelector();
+        AdaptivePolicy policy = new AdaptivePolicy(AdaptiveMode.AUTO,
+                true, false, true, false, true, false, true, true, true, true,
+                true, true, false, false, false, false, false, false,
+                10000000L, 2000000L, 20000L);
+        check(adaptive.choose(policy,0).getBackend()==AdaptiveBackend.RUST, "adaptive native load");
+        check(adaptive.observe(AdaptiveRoute.WIFI,1500000L,1000L,100L,1000L,AdaptiveOutcome.COMPLETE), "adaptive observed");
+        check(adaptive.choose(policy,1000L).getWarmSecondary(), "adaptive warm payload hint");
+        check(adaptive.choose(new AdaptivePolicy(),1001L).getRoute()==AdaptiveRoute.UNAVAILABLE,"adaptive policy no bypass");
         TextView v = new TextView(this);
         v.setText("ARNE_CORE_NATIVE_SMOKE_OK");
         setContentView(v);

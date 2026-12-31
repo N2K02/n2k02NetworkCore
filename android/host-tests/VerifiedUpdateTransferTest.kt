@@ -125,6 +125,10 @@ class VerifiedUpdateTransferTest {
         private val dual: Boolean = false): UpdateRoutes {
         val permitted = AtomicBoolean(true)
         val choices = Collections.synchronizedList(mutableListOf<Pair<Int,Long>>())
+        val observations = Collections.synchronizedList(mutableListOf<Triple<UpdateRoute,Long,VerifiedUpdateOutcome>>())
+        override fun observeSegment(route: UpdateRoute, bytes: Long, elapsedMs: Long, headerMs: Long, outcome: VerifiedUpdateOutcome) {
+            assertTrue(elapsedMs >= 1); assertTrue(headerMs >= 0); observations += Triple(route,bytes,outcome)
+        }
         val opened = Collections.synchronizedList(mutableListOf<UpdateRoute>())
         var closes = 0
         override fun prepare() = ready
@@ -165,6 +169,8 @@ class VerifiedUpdateTransferTest {
             assertEquals(data.size.toLong(), updates.last())
             assertTrue(routes.opened.contains(UpdateRoute.MOBILE))
             assertEquals(SEGMENT + 1L, routes.choices.first {it.first==1}.second)
+            assertEquals(data.size.toLong(),routes.observations.filter {it.third==VerifiedUpdateOutcome.Complete}.sumOf {it.second})
+            assertTrue(routes.observations.any {it.first==UpdateRoute.MOBILE && it.second>0})
             assertEquals(1, routes.closes)
         }
     }

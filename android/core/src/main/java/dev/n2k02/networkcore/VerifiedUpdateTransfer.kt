@@ -64,6 +64,7 @@ internal interface UpdateRoutes : Closeable {
     fun prepare(): Boolean
     /** Reserve cellular payload bytes (including overrun sentinel) durably before choosing MOBILE. */
     fun choose(index: Int, bytes: Long): UpdateRoute
+    fun observeSegment(route: UpdateRoute, bytes: Long, elapsedMs: Long, headerMs: Long, outcome: VerifiedUpdateOutcome) {}
     fun permitted(route: UpdateRoute): Boolean
     fun open(route: UpdateRoute, url: URL): HttpsURLConnection
     fun attach(connection: HttpsURLConnection) {}
@@ -256,12 +257,20 @@ internal class VerifiedUpdateTransfer(
                             val pos = next.getAndIncrement()
                             if (pos >= missing.size) break
                             val index = missing[pos]
+                            var observedRoute: UpdateRoute? = null
+                            var started = 0L
+                            var headerMs = 0L
+                            var observedOutcome = VerifiedUpdateOutcome.InternalFailure
+                            var observedBytes = 0L
                             try {
                                 val length = spanLength(index)
                                 val route = routes.choose(index, length + 1) // reserve overrun sentinel too
+                                observedRoute = route
+                                started = System.nanoTime()
                                 check(route)
                                 val begin = index * SEGMENT
                                 withResponse(route, source!!, begin, begin + length, etag) { conn, response, _ ->
+                                    headerMs = ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(0)
                                     exactRange(conn, response, begin, begin + length, etag)
                                     val pending = pendingData(index)
                                     readBody(conn, length, route, pending)
@@ -273,11 +282,14 @@ internal class VerifiedUpdateTransfer(
                                     move(pendingHash(index), hash(index))
                                     syncDirectory(folder)
                                 }
+                                observedBytes = length
+                                observedOutcome = VerifiedUpdateOutcome.Complete
                                 synchronized(progressLock) {
                                     committed += length
                                     progress(committed)
                                 }
                             } catch (e: UpdateStop) {
+                                observedOutcome = e.outcome
                                 if (firstFailure.compareAndSet(null, e.outcome)) cancel.abort()
                             } catch (_: SSLException) {
                                 if (firstFailure.compareAndSet(null, VerifiedUpdateOutcome.TrustRejected)) cancel.abort()
@@ -288,6 +300,10 @@ internal class VerifiedUpdateTransfer(
                                 if (firstFailure.compareAndSet(null, outcome)) cancel.abort()
                             } catch (_: LinkageError) {
                                 if (firstFailure.compareAndSet(null, VerifiedUpdateOutcome.InternalFailure)) cancel.abort()
+                            } finally {
+                                observedRoute?.let { r -> runCatching {
+                                    routes.observeSegment(r, observedBytes, ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(1), headerMs, observedOutcome)
+                                } }
                             }
                         }
                     }

@@ -148,3 +148,37 @@ pub extern "system" fn Java_dev_n2k02_networkcore_ArnePassiveNative_sampleNative
         Reading::Unsupported => 5,
     }
 }
+
+// Adaptive selector: fixed checked array owned by the Android session, no native pointer,
+// allocations proportional to network traffic, process binding or network I/O.
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_adaptiveObserveNative(
+    env: JNIEnv, _: JClass, state: jni::objects::JLongArray, route: jint, bytes: jlong,
+    elapsed: jlong, header: jlong, now: jlong, outcome: jint,
+) -> jboolean {
+    use n2k02_network_core::adaptive::{Selector,Route,Observation,Outcome,STATE_LEN};
+    if bytes<0||elapsed<0||header<0||now<0||state.is_null()||env.get_array_length(&state).ok()!=Some(STATE_LEN as i32){return JNI_FALSE}
+    let Some(route)=Route::from(route as i64)else{return JNI_FALSE};
+    let outcome=match outcome{0=>Outcome::Complete,1=>Outcome::TransportFailure,2=>Outcome::Ignored,_=>return JNI_FALSE};
+    let mut raw=[0i64;STATE_LEN];
+    if env.get_long_array_region(&state,0,&mut raw).is_err(){return JNI_FALSE}
+    let Some(mut selector)=Selector::decode(raw)else{return JNI_FALSE};
+    if !selector.observe(Observation{route,bytes:bytes as u64,elapsed_ms:elapsed as u64,header_ms:header as u64,now_ms:now as u64,outcome}){return JNI_FALSE}
+    if env.set_long_array_region(&state,0,&selector.encode()).is_err(){return JNI_FALSE}
+    JNI_TRUE
+}
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_adaptiveSelectNative(
+    env: JNIEnv, _: JClass, state: jni::objects::JLongArray, mode:jint, flags:jlong,
+    remaining:jlong, requested:jlong, target:jlong, now:jlong,
+) -> jlong {
+    use n2k02_network_core::adaptive::{Selector,Policy,STATE_LEN};
+    if now<0||state.is_null()||env.get_array_length(&state).ok()!=Some(STATE_LEN as i32){return -1}
+    let Some(policy)=Policy::decode(mode as i64,flags,remaining,requested,target)else{return -1};
+    let mut raw=[0i64;STATE_LEN];
+    if env.get_long_array_region(&state,0,&mut raw).is_err(){return -1}
+    let Some(mut selector)=Selector::decode(raw)else{return -1};
+    let d=selector.select(policy,now as u64);
+    if env.set_long_array_region(&state,0,&selector.encode()).is_err(){return -1}
+    (d.route as i64)|((d.reason as i64)<<4)|((d.mobile_share_permille as i64)<<8)|((d.warm_secondary as i64)<<18)
+}

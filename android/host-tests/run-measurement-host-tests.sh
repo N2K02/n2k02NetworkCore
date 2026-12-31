@@ -30,6 +30,11 @@ test -f "$CARGO_TARGET_DIR/release/libn2k02_network_jni.so"
   -include-runtime -d "$work/measurement.jar"
 java -Djava.library.path="$CARGO_TARGET_DIR/release" -jar "$work/measurement.jar"
 mkdir "$work/empty-native"
+"$kotlinc" "$here/RustCoreHostFixture.kt" "$src/AdaptiveNetworkSelector.kt" "$here/AdaptiveSelectorHostTest.kt" \
+    -include-runtime -d "$work/adaptive.jar"
+java -Djava.library.path="$CARGO_TARGET_DIR/release" -jar "$work/adaptive.jar"
+java -Djava.library.path="$work/empty-native" -jar "$work/adaptive.jar" fallback
+
 "$kotlinc" "$here/RustCoreHostFixture.kt" "$src/MeasurementLease.kt" "$here/AvailabilityTest.kt" \
   -include-runtime -d "$work/unavailable.jar"
 java -Djava.library.path="$work/empty-native" -jar "$work/unavailable.jar"

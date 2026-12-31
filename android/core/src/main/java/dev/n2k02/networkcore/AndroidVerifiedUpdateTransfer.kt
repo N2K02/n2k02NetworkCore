@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities as Caps
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import java.io.IOException
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
@@ -57,6 +58,13 @@ private class AndroidUpdateRoutes(
     @Volatile private var mobileRequested = false
     @Volatile private var mobileUsed = false
     @Volatile private var closed = false
+    private val adaptive = AdaptiveNetworkSelector()
+    private val adaptiveLock = Any()
+    private var scheduledPayload = 0L
+    private var mobileReservedLocal = 0L
+    private var pendingMobile = 0L
+    private var warmupInFlight = false
+    private var quotaExhausted = false
     private val mobileEnabled = request.dailyMobileBytes > 0 && request.monthlyMobileBytes > 0
 
     private fun globallyAllowed(): Boolean = try {
@@ -181,22 +189,86 @@ private class AndroidUpdateRoutes(
     }
 
     override fun choose(index: Int, bytes: Long): UpdateRoute {
-        if (index % 2 == 0 || !mobileEnabled) return UpdateRoute.WIFI
-        val cell = acquireMobile() ?: return UpdateRoute.WIFI
-        synchronized(lock) {
-            if (closed || cancel.stopped() || !eligible(cell, UpdateRoute.MOBILE) || cell != mobile)
-                return UpdateRoute.WIFI
-            // MobileBudget is existing Rust-backed durable reservation. No refund on error.
-            // It accounts payload bytes (plus the caller's one overrun sentinel), not radio/TLS overhead.
-            val reserved = runCatching {
-                mobileBudget.reserve(bytes, request.dailyMobileBytes, request.monthlyMobileBytes)
-            }.getOrDefault(false)
-            if (!reserved) {
-                ArneDiagnostics.log.event(ArneTelemetry.Event.FALLBACK, ArneTelemetry.Purpose.UPDATE, ArneTelemetry.Reason.QUOTA)
-                return UpdateRoute.WIFI
+        if (!mobileEnabled || !permitted(UpdateRoute.WIFI)) return UpdateRoute.WIFI
+        val warm = synchronized(adaptiveLock) {
+            scheduledPayload += bytes
+            val remaining = if (quotaExhausted) 0 else
+                (minOf(request.dailyMobileBytes, request.monthlyMobileBytes) -
+                    mobileReservedLocal - pendingMobile).coerceAtLeast(0)
+            val decision = adaptive.choose(AdaptivePolicy(
+                mode = AdaptiveMode.AUTO, wifiValidated = true, wifiMetered = false,
+                mobileValidated = eligible(mobile, UpdateRoute.MOBILE),
+                mobileRoaming = mobile != null && !eligible(mobile, UpdateRoute.MOBILE),
+                foreground = true, explicitRoutes = true, mobileConsent = mobileEnabled,
+                dualConsent = mobileEnabled, parallelSupported = request.maxWorkers > 1,
+                allowMetered = mobileEnabled, vpnOrProxy = false, dataSaver = false,
+                powerSaver = false, thermalLimited = false, mobileMayReplace = false,
+                secondaryMayAcquire = !mobileRequested && Build.VERSION.SDK_INT >= 29,
+                remainingMobileBytes = remaining, requestedBytes = bytes,
+            ), SystemClock.elapsedRealtime())
+            val reason = when (decision.reason) {
+                AdaptiveReason.COLD_START -> ArneTelemetry.Reason.COLD_START
+                AdaptiveReason.WIFI_ADEQUATE -> ArneTelemetry.Reason.WIFI_ADEQUATE
+                AdaptiveReason.MEASURED_BENEFIT -> ArneTelemetry.Reason.MEASURED_BENEFIT
+                AdaptiveReason.HYSTERESIS -> ArneTelemetry.Reason.HYSTERESIS
+                AdaptiveReason.STALE -> ArneTelemetry.Reason.STALE
+                AdaptiveReason.TRANSPORT_FAILURES -> ArneTelemetry.Reason.TRANSPORT_FAILURES
+                AdaptiveReason.QUOTA -> ArneTelemetry.Reason.QUOTA
+                AdaptiveReason.POLICY, AdaptiveReason.METERED -> ArneTelemetry.Reason.NETWORK_POLICY
+                else -> ArneTelemetry.Reason.UNAVAILABLE
             }
-            mobileUsed = true
-            return UpdateRoute.MOBILE
+            ArneDiagnostics.log.event(if (decision.route == AdaptiveRoute.DUAL)
+                ArneTelemetry.Event.ADAPTIVE_DUAL else ArneTelemetry.Event.ADAPTIVE_WIFI,
+                ArneTelemetry.Purpose.UPDATE, reason, decision.mobileSharePermille.toLong())
+            val isWarm = decision.warmSecondary && !warmupInFlight
+            val share = if (isWarm) 500 else decision.mobileSharePermille
+            // Cumulative cap includes reserved and in-flight windows; never exceed
+            // the existing 50% maximum, even on concurrent workers or resume.
+            if (share == 0 || bytes > remaining ||
+                (mobileReservedLocal + pendingMobile + bytes) * 1000L > scheduledPayload * share)
+                return UpdateRoute.WIFI
+            pendingMobile += bytes
+            if (isWarm) warmupInFlight = true
+            isWarm
+        }
+        var reserved = false
+        try {
+            val cell = acquireMobile() ?: return UpdateRoute.WIFI
+            synchronized(lock) {
+                if (!permitted(UpdateRoute.WIFI) || !eligible(cell, UpdateRoute.MOBILE) || cell != mobile)
+                    return UpdateRoute.WIFI
+                // Durable cap remains authoritative; no refund on failure.
+                reserved = runCatching {
+                    mobileBudget.reserve(bytes, request.dailyMobileBytes, request.monthlyMobileBytes)
+                }.getOrDefault(false)
+                if (!reserved) {
+                    synchronized(adaptiveLock) { quotaExhausted = true }
+                    ArneDiagnostics.log.event(ArneTelemetry.Event.FALLBACK, ArneTelemetry.Purpose.UPDATE, ArneTelemetry.Reason.QUOTA)
+                    return UpdateRoute.WIFI
+                }
+                mobileUsed = true
+                ArneDiagnostics.log.event(ArneTelemetry.Event.ADAPTIVE_MOBILE,ArneTelemetry.Purpose.UPDATE,
+                    if (warm) ArneTelemetry.Reason.COLD_START else ArneTelemetry.Reason.MEASURED_BENEFIT)
+                return UpdateRoute.MOBILE
+            }
+        } finally {
+            synchronized(adaptiveLock) {
+                pendingMobile -= bytes
+                if (reserved) mobileReservedLocal += bytes
+                else if (warm) warmupInFlight = false
+            }
+        }
+    }
+
+    override fun observeSegment(route: UpdateRoute, bytes: Long, elapsedMs: Long, headerMs: Long, outcome: VerifiedUpdateOutcome) {
+        synchronized(adaptiveLock) {
+            if (route == UpdateRoute.MOBILE) warmupInFlight = false
+            adaptive.observe(if (route == UpdateRoute.WIFI) AdaptiveRoute.WIFI else AdaptiveRoute.MOBILE,
+                bytes, elapsedMs, headerMs, SystemClock.elapsedRealtime(), when (outcome) {
+                    VerifiedUpdateOutcome.Complete -> AdaptiveOutcome.COMPLETE
+                    VerifiedUpdateOutcome.RetryableTransport -> AdaptiveOutcome.TRANSPORT_FAILURE
+                    else -> AdaptiveOutcome.IGNORED
+                })
         }
     }
 

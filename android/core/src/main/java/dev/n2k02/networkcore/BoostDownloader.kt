@@ -16,7 +16,7 @@ class BoostDownloader(private val context:Context,private val cache:VerifiedCach
     companion object { private val downloadLock = Any() }
     fun download(url:URL,size:Long,etag:String,sha256:String,destination:File,
         privateStaging:File,options:BoostOptions=BoostOptions(),
-        cancellation:TransferCancellation=TransferCancellation()):DownloadResult = synchronized(downloadLock) {
+        cancellation:TransferCancellation=TransferCancellation()):DownloadResult { synchronized(downloadLock) {
         require(size in 1..options.maxFileBytes && validDigest(sha256))
         require(url.protocol.equals("https",true)&&url.userInfo==null)
         require(!destination.exists() && destination.parentFile?.isDirectory==true)
@@ -60,6 +60,7 @@ class BoostDownloader(private val context:Context,private val cache:VerifiedCach
             cancellation.close()
             work.deleteRecursively()
         }
+    }
     }
     private fun publish(source:File,destination:File,sha:String,cancel:TransferCancellation){
         val tmp=File.createTempFile("n2-publish-",".part",destination.parentFile)

@@ -4,6 +4,8 @@
 
 pub mod transfer;
 pub mod http;
+pub mod body;
+pub mod resume;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BoostPolicy {

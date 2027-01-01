@@ -5,6 +5,12 @@ edition = "2021"
 publish = false
 [lib]
 crate-type = ["cdylib"]
+[features]
+# The default library retains its complete existing ABI. The updater-only
+# profile is a separate build, not a drop-in replacement for the full AAR.
+default = ["extended"]
+extended = []
+
 [dependencies]
 n2k02-network-core = { path = ".." }
 jni = "=0.21.1"

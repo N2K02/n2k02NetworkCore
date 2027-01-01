@@ -21,6 +21,10 @@ jobs:
       - run: cargo +1.85.1 build --locked --release --manifest-path android-jni/Cargo.toml
       - run: ARNE_NATIVE_TEST_LIBRARY_PATH="$PWD/android-jni/target/release" bash android/run-http-host-tests.sh
       - run: bash android/host-tests/run-measurement-host-tests.sh
+      - name: Verify isolated updater-only Rust JNI profile
+        run: |
+          cargo +1.85.1 build --locked --release --manifest-path android-jni/Cargo.toml --no-default-features --target-dir "$RUNNER_TEMP/updater-native"
+          bash android/check-updater-native.sh nm android-jni/target/release/libn2k02_network_jni.so "$RUNNER_TEMP/updater-native/release/libn2k02_network_jni.so"
   android-socket:
     runs-on: ubuntu-latest
     steps:
@@ -72,6 +76,25 @@ jobs:
           test -n "$manager"
           "$manager" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
       - run: bash android/build-native.sh
+      - name: Check isolated updater-only native binaries across all four ABIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
+          bin="$sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$bin/armv7a-linux-androideabi26-clang"
+          export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$bin/i686-linux-android26-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$bin/x86_64-linux-android26-clang"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a i686-linux-android:x86 x86_64-linux-android:x86_64; do
+            target="${pair%:*}"; abi="${pair#*:}"
+            cargo +1.85.1 build --locked --release --manifest-path android-jni/Cargo.toml --no-default-features --target-dir "$RUNNER_TEMP/updater-native" --target "$target"
+            slim="$RUNNER_TEMP/updater-native/$target/release/libn2k02_network_jni.so"
+            "$bin/llvm-strip" --strip-unneeded "$slim"
+            "$bin/llvm-readelf" -lW "$slim" | awk '$1=="LOAD" {n++; if($NF!="0x4000") bad=1} END {exit(n==0 || bad)}'
+            bash android/check-updater-native.sh "$bin/llvm-nm" "android/core/src/main/jniLibs/$abi/libn2k02_network_jni.so" "$slim"
+          done
       - run: gradle -p android :core:testDebugUnitTest :core:assembleRelease :smoke:assembleRelease
       - run: python3 android/test-verify-aar.py
       - name: Verify four-ABI AAR and 16 KiB ELF alignment

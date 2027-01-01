@@ -1,5 +1,10 @@
-use jni::{JNIEnv, objects::{JClass,JString}, sys::{jlong,jint,jlongArray,jboolean,JNI_FALSE,JNI_TRUE}};
-use n2k02_network_core::{plan_ranges,Span,http::valid_response};
+use jni::{JNIEnv, objects::{JClass,JString}, sys::{jlong,jint,jboolean,JNI_FALSE,JNI_TRUE}};
+use n2k02_network_core::{Span,http::valid_response};
+#[cfg(feature = "extended")]
+use n2k02_network_core::plan_ranges;
+#[cfg(feature = "extended")]
+use jni::sys::jlongArray;
+#[cfg(feature = "extended")]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_plan(
     env: JNIEnv, _: JClass, size:jlong, parts:jint, min:jlong
@@ -45,6 +50,7 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_hash(
     let Ok(h)=storage::digest(Path::new(&p))else{return std::ptr::null_mut()};
     env.new_string(h).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+#[cfg(feature = "extended")]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_cache(
     mut env:JNIEnv,_:JClass,dir:JString,sha:JString,size:jlong,limit:jlong,source:JString
@@ -58,9 +64,13 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_cache(
     env.new_string(p.to_string_lossy()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+#[cfg(feature = "extended")]
 use jni::objects::{JObject,JValue};
+#[cfg(feature = "extended")]
 use std::io;
+#[cfg(feature = "extended")]
 fn io_bad()->io::Error{io::ErrorKind::Other.into()}
+#[cfg(feature = "extended")]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_download(
     mut env:JNIEnv,_:JClass,root:JString,stage:JString,total:jlong,etag:JString,sha:JString,
@@ -93,6 +103,7 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_download(
     env.new_string(path.to_string_lossy()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+#[cfg(feature = "extended")]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_workers(
     _:JNIEnv,_:JClass,current:jint,max:jint,throughput:jlong,target:jlong,constrained:jboolean
@@ -102,6 +113,7 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_workers(
 }
 
 // Stateless bounded live policy. No network, persistent handles or callbacks in this FFI.
+#[cfg(feature = "extended")]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_liveBufferNative(
     env: JNIEnv, _: JClass, score: jni::sys::jdouble, elapsed_ms: jlong, interrupted: jboolean,
@@ -113,6 +125,7 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_liveBufferNative(
     array.into_raw()
 }
 
+#[cfg(feature = "extended")]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_liveRecoveryNative(
     env: JNIEnv, _: JClass, round: jint, constrained: jboolean,
@@ -124,9 +137,11 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_liveRecoveryNative(
     array.into_raw()
 }
 
+#[cfg(feature = "extended")]
 mod measurement_jni;
 
 // Stateless passive accounting. The Java owner retains baselines and one output array.
+#[cfg(feature = "extended")]
 #[no_mangle]
 pub extern "system" fn Java_dev_n2k02_networkcore_ArnePassiveNative_sampleNative(
     env: JNIEnv, _: JClass, valid: jboolean, online: jboolean, vpn: jboolean, same: jboolean,

@@ -395,30 +395,47 @@ internal class VerifiedUpdateTransfer(
     private fun withSegmentResponse(route: UpdateRoute, begin: Long, end: Long,
         etag: String, block: (HttpsURLConnection, Int, URI) -> Unit) {
         var refreshUsed = false
+        var retries = 0
         while (true) {
             val attempted = source ?: stop(VerifiedUpdateOutcome.InternalFailure)
-            var expired = false
-            withResponse(route, attempted, begin, end, etag) { conn, status, finalUri ->
-                if (attempted != originalSource && !refreshUsed && status in setOf(401, 403, 618)) {
-                    expired = true
-                } else {
-                    block(conn, status, finalUri)
-                }
-            }
-            if (!expired) return
-            refreshUsed = true
-            synchronized(refreshLock) {
-                check(route)
-                check(UpdateRoute.WIFI)
-                if (source == attempted) {
-                    val refreshed = withResponse(UpdateRoute.WIFI, originalSource, 0, 1, etag) { c, status, uri ->
-                        exactRange(c, status, 0, 1, etag)
-                        if (uri == attempted) stop(VerifiedUpdateOutcome.AccessOrRateLimit)
-                        readBody(c, 1, UpdateRoute.WIFI, null)
-                        uri
+            var refreshInProgress = false
+            try {
+                var expired = false
+                withResponse(route, attempted, begin, end, etag) { conn, status, finalUri ->
+                    if (attempted != originalSource && !refreshUsed && status in setOf(401, 403, 618)) {
+                        expired = true
+                    } else {
+                        block(conn, status, finalUri)
                     }
-                    source = refreshed
                 }
+                if (!expired) return
+                refreshUsed = true
+                refreshInProgress = true
+                synchronized(refreshLock) {
+                    check(route)
+                    check(UpdateRoute.WIFI)
+                    if (source == attempted) {
+                        val refreshed = withResponse(UpdateRoute.WIFI, originalSource, 0, 1, etag) { c, status, uri ->
+                            exactRange(c, status, 0, 1, etag)
+                            if (uri == attempted) stop(VerifiedUpdateOutcome.AccessOrRateLimit)
+                            readBody(c, 1, UpdateRoute.WIFI, null)
+                            uri
+                        }
+                        source = refreshed
+                    }
+                }
+            } catch (failure: UpdateStop) {
+                // Never repeat charged cellular payload under a single durable
+                // reservation. Wi-Fi retries do not change the route or quota.
+                if (failure.outcome != VerifiedUpdateOutcome.RetryableTransport ||
+                    route != UpdateRoute.WIFI || refreshInProgress || retries >= 2) throw failure
+                check(route)
+                try { Thread.sleep(if (retries++ == 0) 150L else 400L) }
+                catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    stop(VerifiedUpdateOutcome.Cancelled)
+                }
+                check(route)
             }
         }
     }

@@ -81,6 +81,11 @@ jobs:
           name: experimental-networkcore-aar
           path: android/core/build/outputs/aar/*.aar
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: networkcore-unstripped-native-symbols
+          path: android-jni/target/*/release/libn2k02_network_jni.so
+          if-no-files-found: error
       - name: Verify release smoke APK
         shell: bash
         run: |

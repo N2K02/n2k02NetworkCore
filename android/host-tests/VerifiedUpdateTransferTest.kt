@@ -76,7 +76,8 @@ class VerifiedUpdateTransferTest {
         val starts = Collections.synchronizedList(mutableListOf<Long>())
         val requests = AtomicInteger()
         val redirects = AtomicInteger()
-        private val interrupted = AtomicBoolean(false)
+        private val interruptions = AtomicInteger()
+        private val transient = AtomicInteger()
         init {
             server.httpsConfigurator = HttpsConfigurator(serverSsl)
             server.executor = pool
@@ -100,6 +101,9 @@ class VerifiedUpdateTransferTest {
                     return@createContext
                 }
                 val len = b - a + 1
+                if (mode == "transient" && a == SEGMENT.toLong() && transient.getAndIncrement() < 2) {
+                    exchange.sendResponseHeaders(503, -1); exchange.close(); return@createContext
+                }
                 val generation = exchange.requestURI.rawQuery
                 if (mode.startsWith("expired") && len > 1 && a >= SEGMENT &&
                     (generation == "fixture=1" || mode == "expired-always")) {
@@ -123,7 +127,7 @@ class VerifiedUpdateTransferTest {
                 try {
                     exchange.responseBody.use { out ->
                         val n = if (mode == "interrupt" && a == SEGMENT.toLong() &&
-                            interrupted.compareAndSet(false,true)) (len/2).toInt() else len.toInt()
+                            interruptions.getAndIncrement() < 3) (len/2).toInt() else len.toInt()
                         out.write(data, a.toInt(), n)
                     }
                 } catch (_: IOException) {} finally { exchange.close() }
@@ -208,7 +212,26 @@ class VerifiedUpdateTransferTest {
             assertArrayEquals(data,req.completedFile.readBytes())
             // Retry re-probes byte zero once, but never refetches already committed segment zero.
             assertEquals(before+1,server.starts.count{it==0L})
-            assertEquals(2,server.starts.count{it==SEGMENT.toLong()})
+            assertEquals(4,server.starts.count{it==SEGMENT.toLong()})
+        }
+    }
+
+    @Test fun transientWifiSegmentRetriesWithinSessionButMobileNeverDoubleSpends() {
+        AssetServer("transient").use { server ->
+            val root=dir.newFolder().canonicalFile
+            val req=VerifiedUpdateRequest(server.url(),data.size.toLong(),sha(data),root,
+                File(root,"complete.part"),3L*data.size+1024*1024,1)
+            assertEquals(VerifiedUpdateOutcome.Complete,execute(server,req))
+            assertArrayEquals(data,req.completedFile.readBytes())
+            assertEquals(3,server.starts.count{it==SEGMENT.toLong()})
+        }
+        AssetServer("transient").use { server ->
+            val req=request(server,workers=1)
+            val routes=TestRoutes(dual=true)
+            assertEquals(VerifiedUpdateOutcome.RetryableTransport,execute(server,req,routes))
+            assertEquals(1,server.starts.count{it==SEGMENT.toLong()})
+            assertEquals(1,routes.choices.count{it.first==1})
+            assertFalse(req.completedFile.exists())
         }
     }
 

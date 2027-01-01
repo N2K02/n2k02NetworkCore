@@ -38,7 +38,16 @@ impl Partial{
     /// Never expose an incomplete or digest-mismatched payload as verified.
     pub fn verified(&self)->io::Result<PathBuf>{
         let p=self.dir.join("payload");
-        if !self.missing().is_empty()||fs::metadata(&p)?.len()!=self.total||digest(&p)?!=self.sha{return Err(bad())}
+        if !self.missing().is_empty(){return Err(bad())}
+        if fs::metadata(&p)?.len()!=self.total||digest(&p)?!=self.sha{
+            // Invalidate the completion journal first. A crash during cleanup
+            // must never leave a completed marker for the corrupt payload.
+            fs::remove_file(self.dir.join("journal"))?;
+            File::open(&self.dir)?.sync_all()?;
+            fs::remove_file(&p)?;
+            File::open(&self.dir)?.sync_all()?;
+            return Err(bad())
+        }
         Ok(p)
     }
 }
@@ -58,6 +67,11 @@ mod tests{
         p.record(Span{start:2,end:3},&b"c"[..]).unwrap();
         assert_eq!(fs::read(p.verified().unwrap()).unwrap(),b"abc");
         fs::write(p.dir.join("payload"),b"bad").unwrap();assert!(p.verified().is_err());
+        drop(p);
+        let mut fresh=Partial::open(&root,3,"\"v\"",sha).unwrap();
+        assert_eq!(fresh.missing(),vec![Span{start:0,end:3}]);
+        fresh.record(Span{start:0,end:3},&b"abc"[..]).unwrap();
+        assert_eq!(fs::read(fresh.verified().unwrap()).unwrap(),b"abc");
         fs::remove_dir_all(root).unwrap();
     }
 }

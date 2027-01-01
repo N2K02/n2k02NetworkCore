@@ -15,6 +15,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: python3 scripts/test-promote-stable.py
       - run: cargo +1.85.1 test --locked
       - run: cargo +1.85.1 build --locked --release
       - run: cargo +1.85.1 build --locked --release --manifest-path android-jni/Cargo.toml

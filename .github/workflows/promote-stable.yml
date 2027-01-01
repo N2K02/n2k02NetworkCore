@@ -1,0 +1,72 @@
+name: Promote verified NetworkCore stable
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable Maven version (for example 0.1.0)
+        required: true
+        type: string
+        default: '0.1.0'
+      candidate:
+        description: Full SHA of the approved experimental candidate
+        required: true
+        type: string
+      core_push:
+        description: Successful Rust checks experimental push run ID
+        required: true
+        type: string
+      lan_push:
+        description: Successful optional LAN experimental push run ID
+        required: true
+        type: string
+      core_pr:
+        description: Successful Rust checks PR run ID
+        required: true
+        type: string
+      lan_pr:
+        description: Successful optional LAN PR run ID
+        required: true
+        type: string
+      device_validated:
+        description: Confirm required device and consumer validation has passed
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+  packages: write
+concurrency:
+  group: networkcore-stable-publication
+  cancel-in-progress: false
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main' && inputs.device_validated == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      - run: python3 scripts/test-promote-stable.py
+      - name: Promote exact verified artifacts from successful experimental CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          CANDIDATE: ${{ inputs.candidate }}
+          CORE_PUSH: ${{ inputs.core_push }}
+          LAN_PUSH: ${{ inputs.lan_push }}
+          CORE_PR: ${{ inputs.core_pr }}
+          LAN_PR: ${{ inputs.lan_pr }}
+          DEVICE_VALIDATED: ${{ inputs.device_validated }}
+        run: |
+          python3 scripts/promote-stable.py --version "$VERSION" \
+            --candidate "$CANDIDATE" --main "$GITHUB_SHA" --core-push "$CORE_PUSH" \
+            --lan-push "$LAN_PUSH" --core-pr "$CORE_PR" --lan-pr "$LAN_PR"

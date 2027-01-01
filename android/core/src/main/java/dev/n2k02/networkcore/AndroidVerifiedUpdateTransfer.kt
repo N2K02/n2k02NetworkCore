@@ -33,7 +33,7 @@ object AndroidVerifiedUpdateTransfer {
             override val available get() = RustCore.available
             override fun range(status: Int, range: String, length: Long, encoding: String,
                 start: Long, end: Long, total: Long, tag: String, expectedTag: String): Boolean =
-                StreamingPlanner.validRange(status, range, length, encoding, start, end, total, tag, expectedTag)
+                validUpdateRange(status, range, length, encoding, start, end, total, tag, expectedTag)
             override fun hash(file: java.io.File): String = digest(file)
         }
         return VerifiedUpdateTransfer(request, routes, validation, cancel)

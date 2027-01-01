@@ -96,6 +96,25 @@ jobs:
             bash android/check-updater-native.sh "$bin/llvm-nm" "android/core/src/main/jniLibs/$abi/libn2k02_network_jni.so" "$slim"
           done
       - run: gradle -p android :core:testDebugUnitTest :core:assembleRelease :smoke:assembleRelease
+      - name: Assemble separately staged updater-only AAR and minified exact consumer
+        run: |
+          gradle -p android -PupdaterNativeTarget="$RUNNER_TEMP/updater-native" :updater-core:assembleRelease :updater-smoke:assembleRelease
+          python3 android/verify-aar.py android/updater-core/build/outputs/aar/updater-core-release.aar
+          python3 android/verify-updater-aar.py android/updater-core/build/outputs/aar/updater-core-release.aar
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          apk=android/updater-smoke/build/outputs/apk/release/updater-smoke-release.apk
+          "$sdk/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "$sdk/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: isolated-updater-only-aar
+          path: android/updater-core/build/outputs/aar/updater-core-release.aar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-only-smoke-apk
+          path: android/updater-smoke/build/outputs/apk/release/updater-smoke-release.apk
+          if-no-files-found: error
       - run: python3 android/test-verify-aar.py
       - name: Verify four-ABI AAR and 16 KiB ELF alignment
         run: python3 android/verify-aar.py android/core/build/outputs/aar/core-release.aar
@@ -138,6 +157,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: networkcore-smoke-apk
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: updater-only-smoke-apk
           path: dist
       - name: Boot emulator and run minified exact-AAR consumer
         shell: bash
@@ -184,6 +207,19 @@ jobs:
             sleep 1
           done
           "$adb" logcat -d > "$RUNNER_TEMP/arne-core-logcat.txt"
+          test "$ok" = 1
+          "$adb" install -r dist/updater-smoke-release.apk
+          "$adb" logcat -c
+          "$adb" shell am start -W -n dev.n2k02.networkcore.updatersmoke/.SmokeActivity
+          ok=0
+          for _ in $(seq 20); do
+            if "$adb" logcat -d -s 'ArneUpdaterSmoke:I' | grep -F 'ARNE_UPDATER_NATIVE_SMOKE_OK'; then
+              test -n "$("$adb" shell pidof dev.n2k02.networkcore.updatersmoke)"
+              ok=1; break
+            fi
+            sleep 1
+          done
+          "$adb" logcat -d >> "$RUNNER_TEMP/arne-core-logcat.txt"
           test "$ok" = 1
       - uses: actions/upload-artifact@v4
         if: always()

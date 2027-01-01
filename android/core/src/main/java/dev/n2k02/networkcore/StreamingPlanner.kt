@@ -8,6 +8,5 @@ object StreamingPlanner {
         if(!nativeAvailable)1 else try { RustCore.workers(current,cap,throughput,target,constrained) }
         catch(_:LinkageError){1}
     fun validRange(status:Int,range:String,length:Long,encoding:String,start:Long,end:Long,total:Long,actualTag:String,expectedTag:String):Boolean =
-        if(!nativeAvailable)false else try { RustCore.validate(status,range,length,encoding,start,end,total,actualTag,expectedTag) }
-        catch(_:LinkageError){false}
+        validUpdateRange(status,range,length,encoding,start,end,total,actualTag,expectedTag)
 }

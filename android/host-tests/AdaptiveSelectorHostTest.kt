@@ -13,6 +13,7 @@ fun main(args: Array<String>) {
         check(initial.backend==AdaptiveBackend.CONSERVATIVE)
         check(!s.observe(AdaptiveRoute.WIFI,1_500_000,1000,100,1000,AdaptiveOutcome.COMPLETE))
         check(s.choose(p.copy(mode=AdaptiveMode.MOBILE_ONLY),1).route==AdaptiveRoute.UNAVAILABLE)
+        check(UpdateShareAdmission.choose(200,0,0,100,100,500,false,false)==0)
         println("adaptive fallback passed")
         return
     }
@@ -28,5 +29,27 @@ fun main(args: Array<String>) {
     check(s.choose(p.copy(remainingMobileBytes=0),11_003).mobileSharePermille==0)
     s.reset()
     check(s.choose(p,11_004).route==AdaptiveRoute.WIFI)
-    println("adaptive JNI trace passed")
+    val rng=java.util.Random(712)
+    repeat(2000) {
+        val scheduled=rng.nextInt(1000000).toLong()
+        val reserved=rng.nextInt(100000).toLong()
+        val pending=rng.nextInt(100000).toLong()
+        val bytes=1L+rng.nextInt(100000)
+        val remaining=rng.nextInt(1000000).toLong()
+        val share=rng.nextInt(501)
+        val warm=rng.nextBoolean()
+        val inFlight=rng.nextBoolean()
+        val isWarm=warm&&!inFlight
+        val cap=if(isWarm)500 else share
+        val expected=if(cap==0||bytes>remaining||(reserved+pending+bytes)*1000>scheduled*cap)0
+            else if(isWarm)2 else 1
+        check(UpdateShareAdmission.choose(scheduled,reserved,pending,bytes,remaining,share,warm,inFlight)==expected)
+    }
+    val max=Long.MAX_VALUE
+    check(UpdateShareAdmission.choose(max,max,max,1,max,500,false,false)==0)
+    check(UpdateShareAdmission.choose(max,0,0,max/2,max,500,false,false)==1)
+    check(UpdateShareAdmission.choose(max,0,0,max/2+1,max,500,false,false)==0)
+    check(RustCore.updateShareNative(100,0,0,1,100,501,false,false)==0)
+    check(RustCore.updateShareNative(-1,0,0,1,100,500,false,false)==0)
+    println("adaptive JNI trace and verified-update share admission passed")
 }

@@ -887,3 +887,48 @@ mod tests {
         assert!(s.metric(Route::Mobile).fresh(82_000));
     }
 }
+
+
+/// Verified-download share admission. The Android host owns the route lock,
+/// actual durable reservation, network permissions and I/O. This function
+/// cannot grant those permissions; it only accepts a bounded local share.
+/// Returns 0 (Wi-Fi), 1 (regular mobile), or 2 (warm secondary).
+pub fn update_share(scheduled: u64, reserved: u64, pending: u64, bytes: u64,
+    remaining: u64, share: u32, warm_requested: bool, warm_in_flight: bool) -> u8 {
+    if bytes == 0 || bytes > remaining || share > 500 { return 0; }
+    let warm = warm_requested && !warm_in_flight;
+    let cap = if warm { 500 } else { share };
+    if cap == 0 { return 0; }
+    // Widen before adding and multiplying, including the in-flight payload.
+    let mobile = reserved as u128 + pending as u128 + bytes as u128;
+    if mobile * 1000 > scheduled as u128 * cap as u128 { return 0; }
+    if warm { 2 } else { 1 }
+}
+
+#[cfg(test)]
+mod update_share_tests {
+    use super::update_share;
+    #[test]
+    fn cap_includes_pending_and_reservations() {
+        assert_eq!(update_share(200,0,0,100,100,500,false,false),1);
+        assert_eq!(update_share(200,50,1,50,100,500,false,false),0);
+        assert_eq!(update_share(200,50,0,50,100,500,false,false),1);
+        assert_eq!(update_share(200,0,0,100,99,500,false,false),0);
+        assert_eq!(update_share(200,0,0,1,100,501,false,false),0);
+        assert_eq!(update_share(200,0,0,0,100,500,false,false),0);
+    }
+    #[test]
+    fn warmup_cannot_exceed_half_or_duplicate() {
+        assert_eq!(update_share(200,0,0,100,100,0,true,false),2);
+        assert_eq!(update_share(199,0,0,100,100,0,true,false),0);
+        assert_eq!(update_share(200,0,0,100,100,0,true,true),0);
+        assert_eq!(update_share(200,0,0,100,100,500,true,true),1);
+    }
+    #[test]
+    fn extreme_values_do_not_wrap_to_permission() {
+        let n=u64::MAX;
+        assert_eq!(update_share(n,n,n,1,n,500,false,false),0);
+        assert_eq!(update_share(n,0,0,n/2,n,500,false,false),1);
+        assert_eq!(update_share(n,0,0,n/2+1,n,500,false,false),0);
+    }
+}

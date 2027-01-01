@@ -112,3 +112,18 @@ class AdaptiveNetworkSelector {
         return AdaptiveDecision(route, AdaptiveReason.NATIVE_UNAVAILABLE, 0, false, AdaptiveBackend.CONSERVATIVE)
     }
 }
+
+
+/** Numeric-only admission on the existing native engine. On any missing or
+ * incompatible native backend the host stays on Wi-Fi; no extra route opens. */
+internal object UpdateShareAdmission {
+    fun choose(scheduled:Long,reserved:Long,pending:Long,bytes:Long,remaining:Long,
+        share:Int,warm:Boolean,inFlight:Boolean):Int {
+        if(!RustCore.available || scheduled<0 || reserved<0 || pending<0 || bytes<=0 ||
+            remaining<0 || share !in 0..500)return 0
+        return try {
+            val decision=RustCore.updateShareNative(scheduled,reserved,pending,bytes,remaining,share,warm,inFlight)
+            if(decision==1 || decision==2 && warm && !inFlight)decision else 0
+        } catch(_:LinkageError){0} catch(_:SecurityException){0}
+    }
+}

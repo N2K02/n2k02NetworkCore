@@ -182,3 +182,16 @@ pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_adaptiveSelectNative(
     if env.set_long_array_region(&state,0,&selector.encode()).is_err(){return -1}
     (d.route as i64)|((d.reason as i64)<<4)|((d.mobile_share_permille as i64)<<8)|((d.warm_secondary as i64)<<18)
 }
+
+
+#[no_mangle]
+pub extern "system" fn Java_dev_n2k02_networkcore_RustCore_updateShareNative(
+    _: JNIEnv, _: JClass, scheduled:jlong, reserved:jlong, pending:jlong, bytes:jlong,
+    remaining:jlong, share:jint, warm:jboolean, in_flight:jboolean
+) -> jint {
+    if [scheduled,reserved,pending,bytes,remaining].iter().any(|&v|v<0) || !(0..=500).contains(&share) {
+        return 0;
+    }
+    n2k02_network_core::adaptive::update_share(scheduled as u64,reserved as u64,pending as u64,
+        bytes as u64,remaining as u64,share as u32,warm!=JNI_FALSE,in_flight!=JNI_FALSE) as jint
+}

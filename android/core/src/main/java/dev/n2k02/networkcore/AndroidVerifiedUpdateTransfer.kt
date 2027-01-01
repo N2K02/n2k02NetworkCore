@@ -191,6 +191,7 @@ private class AndroidUpdateRoutes(
     override fun choose(index: Int, bytes: Long): UpdateRoute {
         if (!mobileEnabled || !permitted(UpdateRoute.WIFI)) return UpdateRoute.WIFI
         val warm = synchronized(adaptiveLock) {
+            if (bytes <= 0 || scheduledPayload > Long.MAX_VALUE - bytes) return UpdateRoute.WIFI
             scheduledPayload += bytes
             val remaining = if (quotaExhausted) 0 else
                 (minOf(request.dailyMobileBytes, request.monthlyMobileBytes) -
@@ -220,13 +221,12 @@ private class AndroidUpdateRoutes(
             ArneDiagnostics.log.event(if (decision.route == AdaptiveRoute.DUAL)
                 ArneTelemetry.Event.ADAPTIVE_DUAL else ArneTelemetry.Event.ADAPTIVE_WIFI,
                 ArneTelemetry.Purpose.UPDATE, reason, decision.mobileSharePermille.toLong())
-            val isWarm = decision.warmSecondary && !warmupInFlight
-            val share = if (isWarm) 500 else decision.mobileSharePermille
-            // Cumulative cap includes reserved and in-flight windows; never exceed
-            // the existing 50% maximum, even on concurrent workers or resume.
-            if (share == 0 || bytes > remaining ||
-                (mobileReservedLocal + pendingMobile + bytes) * 1000L > scheduledPayload * share)
-                return UpdateRoute.WIFI
+            // Native checks the cumulative share, including reserved and in-flight
+            // bytes, without overflow. The durable budget below still authorizes I/O.
+            val admission = UpdateShareAdmission.choose(scheduledPayload,mobileReservedLocal,pendingMobile,
+                bytes,remaining,decision.mobileSharePermille,decision.warmSecondary,warmupInFlight)
+            if (admission == 0) return UpdateRoute.WIFI
+            val isWarm = admission == 2
             pendingMobile += bytes
             if (isWarm) warmupInFlight = true
             isWarm

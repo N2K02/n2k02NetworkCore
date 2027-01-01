@@ -15,6 +15,8 @@ internal object RustCore {
         expected: String): Boolean
     @JvmStatic external fun liveBufferNative(score: Double, elapsedMs: Long, interrupted: Boolean): DoubleArray?
     @JvmStatic external fun liveRecoveryNative(round: Int, constrained: Boolean): LongArray?
+    @JvmStatic external fun updateShareNative(scheduled:Long,reserved:Long,pending:Long,bytes:Long,
+        remaining:Long,share:Int,warm:Boolean,inFlight:Boolean):Int
     @JvmStatic external fun adaptiveObserveNative(state: LongArray, route: Int, bytes: Long,
         elapsedMs: Long, headerMs: Long, nowMs: Long, outcome: Int): Boolean
     @JvmStatic external fun adaptiveSelectNative(state: LongArray, mode: Int, flags: Long,

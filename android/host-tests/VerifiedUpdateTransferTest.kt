@@ -226,7 +226,11 @@ class VerifiedUpdateTransferTest {
             assertEquals(3,server.starts.count{it==SEGMENT.toLong()})
         }
         AssetServer("transient").use { server ->
-            val req=request(server,workers=1)
+            // Independent exclusively-owned staging directory; the prior
+            // successful Wi-Fi fixture must not count as foreign stage data.
+            val root=dir.newFolder().canonicalFile
+            val req=VerifiedUpdateRequest(server.url(),data.size.toLong(),sha(data),root,
+                File(root,"complete.part"),3L*data.size+1024*1024,1)
             val routes=TestRoutes(dual=true)
             assertEquals(VerifiedUpdateOutcome.RetryableTransport,execute(server,req,routes))
             assertEquals(1,server.starts.count{it==SEGMENT.toLong()})

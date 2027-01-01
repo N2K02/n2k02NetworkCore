@@ -38,10 +38,21 @@ pub fn reserve_file(dir:&Path,date:&str,n:u64,dl:u64,ml:u64)->io::Result<bool>{
     let path=dir.join("quota-v1");
     let state=match File::open(&path){
         Ok(f)=>{
-            let mut s=String::new();f.take(128).read_to_string(&mut s)?;
-            let v:Vec<_>=s.split_whitespace().collect();
-            if v.len()!=3||!date_ok(v[0]){return Err(invalid())}
-            Budget{day:v[0].into(),daily:v[1].parse().map_err(|_|invalid())?,monthly:v[2].parse().map_err(|_|invalid())?}
+            // Read one extra byte so an otherwise valid prefix cannot hide
+            // trailing data outside the bounded state file.
+            let mut s=String::new();f.take(129).read_to_string(&mut s)?;
+            if s.len()>128{return Err(invalid())}
+            let mut fields=s.split_ascii_whitespace();
+            let day=fields.next().filter(|v|date_ok(v)).ok_or_else(invalid)?;
+            let parse=|v:Option<&str>|->io::Result<u64>{
+                let v=v.ok_or_else(invalid)?;
+                if v.is_empty()||!v.bytes().all(|b|b.is_ascii_digit()){return Err(invalid())}
+                v.parse().map_err(|_|invalid())
+            };
+            let daily=parse(fields.next())?;
+            let monthly=parse(fields.next())?;
+            if fields.next().is_some()||daily>monthly{return Err(invalid())}
+            Budget{day:day.into(),daily,monthly}
         }
         Err(e) if e.kind()==io::ErrorKind::NotFound=>Budget{day:date.into(),daily:0,monthly:0},
         Err(e)=>return Err(e)
@@ -112,6 +123,21 @@ mod tests{
         assert!(reserve_file(&p,"2027-01-01",10,10,100).unwrap());
         fs::write(p.join("quota-v1"),"bad").unwrap();
         assert!(reserve_file(&p,"2027-01-01",1,10,100).is_err());
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]fn quota_rejects_malformed_or_oversized_state_without_rewriting(){
+        let p=temp();let path=p.join("quota-v1");
+        let oversized=format!("2027-01-01 1 1{}garbage"," ".repeat(128));
+        for state in ["2027-01-01 5 4".to_owned(),"2027-01-01 +1 1".to_owned(),
+            "2027-01-01 18446744073709551616 18446744073709551616".to_owned(),
+            "2027-01-01 1 1 extra".to_owned(),oversized]{
+            fs::write(&path,&state).unwrap();
+            assert!(reserve_file(&p,"2027-01-01",1,10,100).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(),state);
+        }
+        fs::write(&path,"2027-01-01 1 1\n").unwrap();
+        assert!(reserve_file(&p,"2027-01-01",1,10,100).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(),"2027-01-01 2 2\n");
         fs::remove_dir_all(p).unwrap();
     }
     #[test]fn clock_rollback_preserves_daily_and_monthly_high_water(){

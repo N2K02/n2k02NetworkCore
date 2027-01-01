@@ -148,7 +148,9 @@ internal class VerifiedUpdateTransfer(
     private val identity = File(folder, "identity")
     private val size get() = request.expectedSize
     private val count get() = ((size + SEGMENT - 1) / SEGMENT).toInt()
-    private var source: URI? = null
+    private lateinit var originalSource: URI
+    @Volatile private var source: URI? = null
+    private val refreshLock = Any()
     private var tag: String? = null
 
     override fun cancel() = cancel.cancel()
@@ -201,6 +203,7 @@ internal class VerifiedUpdateTransfer(
             stop(VerifiedUpdateOutcome.InvalidResponse)
         val start = try { URI(request.sourceUrl) } catch (_: Exception) { stop(VerifiedUpdateOutcome.InvalidResponse) }
         validateUrl(start, start)
+        originalSource = start
         source = start
         checkedRoot()
         if (exists(request.completedFile)) stop(VerifiedUpdateOutcome.StorageFailure)
@@ -269,7 +272,7 @@ internal class VerifiedUpdateTransfer(
                                 started = System.nanoTime()
                                 check(route)
                                 val begin = index * SEGMENT
-                                withResponse(route, source!!, begin, begin + length, etag) { conn, response, _ ->
+                                withSegmentResponse(route, begin, begin + length, etag) { conn, response, _ ->
                                     headerMs = ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(0)
                                     exactRange(conn, response, begin, begin + length, etag)
                                     val pending = pendingData(index)
@@ -385,13 +388,48 @@ internal class VerifiedUpdateTransfer(
         } finally { if (exists(pending)) runCatching { remove(pending) }.getOrNull() }
     }
 
+    /** Expiration is not a trust bypass. Only a previously redirected URL may
+     * be refreshed, from the original source, using a strict one-byte proof
+     * on Wi-Fi. Other workers share the refresh; no extra mobile payload is
+     * read before the retry and each segment gets at most one refresh. */
+    private fun withSegmentResponse(route: UpdateRoute, begin: Long, end: Long,
+        etag: String, block: (HttpsURLConnection, Int, URI) -> Unit) {
+        var refreshUsed = false
+        while (true) {
+            val attempted = source ?: stop(VerifiedUpdateOutcome.InternalFailure)
+            var expired = false
+            withResponse(route, attempted, begin, end, etag) { conn, status, finalUri ->
+                if (attempted != originalSource && !refreshUsed && status in setOf(401, 403, 618)) {
+                    expired = true
+                } else {
+                    block(conn, status, finalUri)
+                }
+            }
+            if (!expired) return
+            refreshUsed = true
+            synchronized(refreshLock) {
+                check(route)
+                check(UpdateRoute.WIFI)
+                if (source == attempted) {
+                    val refreshed = withResponse(UpdateRoute.WIFI, originalSource, 0, 1, etag) { c, status, uri ->
+                        exactRange(c, status, 0, 1, etag)
+                        if (uri == attempted) stop(VerifiedUpdateOutcome.AccessOrRateLimit)
+                        readBody(c, 1, UpdateRoute.WIFI, null)
+                        uri
+                    }
+                    source = refreshed
+                }
+            }
+        }
+    }
+
     private inline fun <T> withResponse(route: UpdateRoute, url: URI, begin: Long, end: Long,
         etag: String?, block: (HttpsURLConnection, Int, URI) -> T): T {
         var current = url
         val seen = HashSet<String>()
         for (hops in 0..MAX_REDIRECTS) {
             check(route)
-            validateUrl(current, source ?: url)
+            validateUrl(current, originalSource)
             if (!seen.add(current.toASCIIString())) stop(VerifiedUpdateOutcome.InvalidResponse)
             val c = network { routes.open(route, current.toURL()) }
             try {
@@ -414,7 +452,7 @@ internal class VerifiedUpdateTransfer(
                     if (location.length > 8192) stop(VerifiedUpdateOutcome.InvalidResponse)
                     current = try { current.resolve(URI(location)) }
                         catch (_: Exception) { stop(VerifiedUpdateOutcome.InvalidResponse) }
-                    validateUrl(current, source ?: url)
+                    validateUrl(current, originalSource)
                 } else return block(c, status, current)
             } finally {
                 try { routes.detach(c) } finally {
@@ -435,7 +473,7 @@ internal class VerifiedUpdateTransfer(
             !(host in githubHosts && allowed in githubHosts))) stop(VerifiedUpdateOutcome.InvalidResponse)
     }
     private fun classifyStatus(status: Int): Nothing = stop(when (status) {
-        403, 429, 401 -> VerifiedUpdateOutcome.AccessOrRateLimit
+        403, 429, 401, 618 -> VerifiedUpdateOutcome.AccessOrRateLimit
         408, 502, 503, 504 -> VerifiedUpdateOutcome.RetryableTransport
         else -> VerifiedUpdateOutcome.InvalidResponse
     })

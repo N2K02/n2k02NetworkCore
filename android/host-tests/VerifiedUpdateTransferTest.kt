@@ -75,12 +75,14 @@ class VerifiedUpdateTransferTest {
         val port get() = server.address.port
         val starts = Collections.synchronizedList(mutableListOf<Long>())
         val requests = AtomicInteger()
+        val redirects = AtomicInteger()
         private val interrupted = AtomicBoolean(false)
         init {
             server.httpsConfigurator = HttpsConfigurator(serverSsl)
             server.executor = pool
             server.createContext("/redirect") { exchange ->
-                exchange.responseHeaders.add("Location", if (mode == "insecure") "http://127.0.0.1:$port/asset" else "/asset?fixture=1")
+                val generation = redirects.incrementAndGet()
+                exchange.responseHeaders.add("Location", if (mode == "insecure") "http://127.0.0.1:$port/asset" else "/asset?fixture=$generation")
                 exchange.sendResponseHeaders(302,-1); exchange.close()
             }
             server.createContext("/asset") { exchange ->
@@ -98,7 +100,18 @@ class VerifiedUpdateTransferTest {
                     return@createContext
                 }
                 val len = b - a + 1
+                val generation = exchange.requestURI.rawQuery
+                if (mode.startsWith("expired") && len > 1 && a >= SEGMENT &&
+                    (generation == "fixture=1" || mode == "expired-always")) {
+                    val status = when (mode) {
+                        "expired-401" -> 401
+                        "expired-403" -> 403
+                        else -> 618
+                    }
+                    exchange.sendResponseHeaders(status, -1); exchange.close(); return@createContext
+                }
                 val etag = when {
+                    mode == "expired-changed" && generation != "fixture=1" -> "\"other\""
                     mode == "weak" -> "W/\"fixture\""
                     mode == "changed" && len > 1 -> "\"other\""
                     else -> "\"fixture\""
@@ -204,6 +217,41 @@ class VerifiedUpdateTransferTest {
             val req=request(server,path="/redirect")
             assertEquals(VerifiedUpdateOutcome.Complete,execute(server,req))
             assertArrayEquals(data,req.completedFile.readBytes())
+        }
+    }
+
+    @Test fun expiredSignedAddressRefreshesWithoutRefetchingCommittedSegments() {
+        for (mode in listOf("expired-401", "expired-403", "expired-618")) AssetServer(mode).use { server ->
+            val root = dir.newFolder().canonicalFile
+            val req = VerifiedUpdateRequest(server.url("/redirect"), data.size.toLong(), sha(data),
+                root, File(root,"complete.part"), 3L * data.size + 1024 * 1024, 1)
+            assertEquals(VerifiedUpdateOutcome.Complete, execute(server,req))
+            assertArrayEquals(data,req.completedFile.readBytes())
+            assertEquals(2,server.redirects.get())
+            // Initial probe, committed segment zero, and refresh probe only.
+            assertEquals(3,server.starts.count { it == 0L })
+            assertEquals(2,server.starts.count { it == SEGMENT.toLong() })
+        }
+    }
+
+    @Test fun refreshIsSingleFlightForParallelWorkers() {
+        AssetServer("expired-618").use { server ->
+            val req = request(server,path="/redirect",workers=3)
+            assertEquals(VerifiedUpdateOutcome.Complete,execute(server,req))
+            assertArrayEquals(data,req.completedFile.readBytes())
+            assertEquals(2,server.redirects.get())
+        }
+    }
+
+    @Test fun changedAssetOrRepeatedExpirationNeverPublishes() {
+        for (mode in listOf("expired-changed", "expired-always")) AssetServer(mode).use { server ->
+            val root=dir.newFolder().canonicalFile
+            val req=VerifiedUpdateRequest(server.url("/redirect"),data.size.toLong(),sha(data),
+                root,File(root,"complete.part"),3L*data.size+1024*1024,1)
+            assertEquals(if(mode=="expired-changed") VerifiedUpdateOutcome.InvalidResponse
+                else VerifiedUpdateOutcome.AccessOrRateLimit, execute(server,req))
+            assertFalse(req.completedFile.exists())
+            assertEquals(2,server.redirects.get())
         }
     }
 

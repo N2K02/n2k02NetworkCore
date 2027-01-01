@@ -16,12 +16,16 @@ fn date_ok(s:&str)->bool{
 pub struct Budget{pub day:String,pub daily:u64,pub monthly:u64}
 impl Budget{
     pub fn reserve(&self,date:&str,n:u64,dl:u64,ml:u64)->Option<Self>{
-        if !date_ok(date)||!date_ok(&self.day)||date<self.day.as_str()||n==0{return None}
-        let d=if date==self.day{self.daily}else{0};
-        let m=if date[..7]==self.day[..7]{self.monthly}else{0};
+        if !date_ok(date)||!date_ok(&self.day)||n==0{return None}
+        // A clock rollback must neither block unused quota nor manufacture a
+        // fresh day/month on every oscillation. Preserve the high-water date
+        // and both accumulated counters until the clock advances past it.
+        let effective=core::cmp::max(date,self.day.as_str());
+        let d=if effective==self.day{self.daily}else{0};
+        let m=if effective[..7]==self.day[..7]{self.monthly}else{0};
         let daily=d.checked_add(n)?;let monthly=m.checked_add(n)?;
         if daily>dl||monthly>ml{return None}
-        Some(Self{day:date.to_owned(),daily,monthly})
+        Some(Self{day:effective.to_owned(),daily,monthly})
     }
 }
 fn sync_dir(dir:&Path)->io::Result<()>{File::open(dir)?.sync_all()}
@@ -101,11 +105,24 @@ mod tests{
         let p=temp();
         assert!(reserve_file(&p,"2026-12-31",8,10,100).unwrap());
         assert!(!reserve_file(&p,"2026-12-31",3,10,100).unwrap());
-        assert!(!reserve_file(&p,"2026-12-30",1,10,100).unwrap());
+        assert!(reserve_file(&p,"2026-12-30",1,10,100).unwrap());
+        assert_eq!(fs::read_to_string(p.join("quota-v1")).unwrap(),"2026-12-31 9 9\n");
+        assert!(!reserve_file(&p,"2026-12-31",2,10,100).unwrap());
+        assert!(!reserve_file(&p,"2026-11-01",2,10,100).unwrap());
         assert!(reserve_file(&p,"2027-01-01",10,10,100).unwrap());
         fs::write(p.join("quota-v1"),"bad").unwrap();
         assert!(reserve_file(&p,"2027-01-01",1,10,100).is_err());
         fs::remove_dir_all(p).unwrap();
+    }
+    #[test]fn clock_rollback_preserves_daily_and_monthly_high_water(){
+        let state=Budget{day:"2027-02-03".into(),daily:6,monthly:95};
+        let next=state.reserve("2027-01-10",4,10,100).unwrap();
+        assert_eq!(next,Budget{day:"2027-02-03".into(),daily:10,monthly:99});
+        assert!(next.reserve("2027-02-03",1,10,100).is_none());
+        assert!(next.reserve("2027-01-11",1,10,100).is_none());
+        assert!(next.reserve("2027-02-04",2,10,100).is_none());
+        assert_eq!(next.reserve("2027-02-04",1,10,100).unwrap(),
+            Budget{day:"2027-02-04".into(),daily:1,monthly:100});
     }
     #[test]fn cache_integrity_and_eviction(){
         let p=temp();let a=p.join("a");let b=p.join("b");let c=p.join("cache");

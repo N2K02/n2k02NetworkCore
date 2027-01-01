@@ -269,7 +269,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: experimental-networkcore-aar
-          path: dist
+          path: dist/full
+      - uses: actions/download-artifact@v4
+        with:
+          name: isolated-updater-only-aar
+          path: dist/updater
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -277,20 +281,36 @@ jobs:
           server-id: github
           server-username: GITHUB_ACTOR
           server-password: GITHUB_TOKEN
-      - name: Publish tested experimental AAR
+      - name: Publish and verify both tested experimental AARs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          set -eu
+          set -euo pipefail
           version="0.1.0-exp-${GITHUB_SHA:0:12}"
-          aar="$(find dist -type f -name '*.aar' -print -quit)"
-          test -f "$aar"
-          sha256sum "$aar"
-          mvn --batch-mode org.apache.maven.plugins:maven-deploy-plugin:3.1.3:deploy-file \
-            -Dfile="$aar" -DgroupId=dev.n2k02 -DartifactId=networkcore \
-            -Dversion="$version" -Dpackaging=aar -DgeneratePom=true \
-            -DrepositoryId=github -Durl=https://maven.pkg.github.com/N2K02/n2k02NetworkCore
+          base=https://maven.pkg.github.com/N2K02/n2k02NetworkCore
+          full=dist/full/core-release.aar
+          slim=dist/updater/updater-core-release.aar
+          test -s "$full"
+          test -s "$slim"
+          test "$(stat -c%s "$slim")" -lt "$(stat -c%s "$full")"
+          publish() {
+            local artifact="$1" aar="$2" remote
+            sha256sum "$aar"
+            mvn --batch-mode org.apache.maven.plugins:maven-deploy-plugin:3.1.3:deploy-file \
+              -Dfile="$aar" -DgroupId=dev.n2k02 -DartifactId="$artifact" \
+              -Dversion="$version" -Dpackaging=aar -DgeneratePom=true \
+              -DrepositoryId=github -Durl="$base"
+            remote="$(mktemp)"
+            curl --fail --silent --show-error --retry 3 --retry-all-errors \
+              --user "$GITHUB_ACTOR:$GITHUB_TOKEN" \
+              "$base/dev/n2k02/$artifact/$version/$artifact-$version.aar" -o "$remote"
+            cmp "$aar" "$remote"
+            rm -f "$remote"
+            echo "Verified remote $artifact:$version $(sha256sum "$aar" | cut -d' ' -f1)"
+          }
+          publish networkcore "$full"
+          publish networkcore-updater "$slim"
 
   native-tls-lab:
     runs-on: ubuntu-latest

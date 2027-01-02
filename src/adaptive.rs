@@ -269,7 +269,13 @@ impl Metric {
             self.samples = 1;
             self.error_permille = ewma(self.error_permille, 0)
         } else {
-            self.kbps = ewma(self.kbps, measured);
+            // React faster to collapsing goodput than to recovery, avoiding
+            // repeated allocation to a congested link.
+            self.kbps = if measured < self.kbps / 2 {
+                (self.kbps + measured) / 2
+            } else {
+                ewma(self.kbps, measured)
+            };
             if o.header_ms > 0 {
                 self.header_ms = if self.header_ms == 0 {
                     o.header_ms
@@ -960,5 +966,22 @@ mod update_share_tests {
         assert_eq!(update_share(n,n,n,1,n,500,false,false),0);
         assert_eq!(update_share(n,0,0,n/2,n,500,false,false),1);
         assert_eq!(update_share(n,0,0,n/2+1,n,500,false,false),0);
+    }
+}
+
+#[cfg(test)]
+mod congestion_regression {
+    use super::*;
+    #[test]
+    fn sharp_goodput_drop_is_learned_quickly() {
+        let mut metric = Metric::default();
+        for (now_ms, bytes) in [(1000, 1_000_000), (2000, 1_000_000), (3000, 100_000)] {
+            assert!(metric.update(Observation {
+                route: Route::Wifi, bytes, elapsed_ms: 1000,
+                header_ms: 20, now_ms, outcome: Outcome::Complete,
+            }));
+        }
+        assert_eq!(metric.kbps, 4400);
+        assert!(metric.fresh(3000));
     }
 }

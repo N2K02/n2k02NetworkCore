@@ -1,0 +1,7 @@
+/target/
+/jni/target/
+/android/.gradle/
+/android/**/build/
+/host-build/
+/native-verified/
+/host-fixture/

@@ -1,0 +1,23 @@
+[package]
+name = "n2k02-networkcore-lan-jni"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "n2k02_networkcore_lan"
+crate-type = ["cdylib"]
+
+[dependencies]
+n2k02-networkcore-lan = { path = ".." }
+jni-sys = "=0.4.1"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+panic = "abort"

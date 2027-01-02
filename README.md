@@ -29,3 +29,5 @@ and final-header timing are advisory only; trust rejection, invalid responses,
 rate limiting and cancellation are never treated as successful measurements.
 Typed route/reason diagnostic buckets contain no URLs, identifiers or credentials.
 Physical-radio energy and throughput gains remain unmeasured.
+
+The selector now postpones secondary warmup when even the first fresh Wi-Fi sample meets the requested throughput. In auto mode a consistently useful asymmetric secondary can offer partial relief when Wi-Fi is at least 10% below target and effective secondary score is at least 30% of Wi-Fi. This is an advisory scheduling heuristic, not a measurement of combined throughput; host policy, durable quotas, distinct observations and dwell still apply. Recovery to sufficient Wi-Fi can immediately retire a learned mobile/dual choice. No VPN service, tunnel, process binding or relay is introduced.

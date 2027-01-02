@@ -415,6 +415,9 @@ impl Selector {
         let warm = p.dual_base()
             && (p.mobile_validated || p.secondary_may_acquire)
             && w.has_sample(now)
+            // A strong first sample is enough to postpone optional cellular
+            // exploration, but not enough to promote a learned route.
+            && (p.target_kbps == 0 || w.kbps < p.target_kbps)
             && ((m.samples < 2 && m.error_permille < 500)
                 || (p.mobile_validated
                     && m.last_ms > 0
@@ -424,9 +427,11 @@ impl Selector {
             && ms > 0
             && m.error_permille < 375
             && w.error_permille < 500
-            && ms >= ws / 2
-            && (p.target_kbps == 0
-                || w.kbps < p.target_kbps && w.kbps.saturating_add(m.kbps) >= p.target_kbps)
+            // Useful asymmetric links need not be half as fast as Wi-Fi.
+            // Require substantial demand pressure and at least 30% relative
+            // effective goodput; partial relief can help even below target.
+            && ms * 10 >= ws * 3
+            && (p.target_kbps == 0 || w.kbps * 10 <= p.target_kbps * 9)
         {
             return (Route::Dual, Reason::MeasuredBenefit, false);
         }
@@ -470,8 +475,8 @@ impl Selector {
             }
             _ => true,
         };
-        let safe_return = old == Route::Dual
-            && candidate != Route::Dual
+        let safe_return = matches!(old, Route::Dual | Route::Mobile)
+            && !matches!(candidate, Route::Dual | Route::Mobile)
             && matches!(
                 reason,
                 Reason::WifiAdequate | Reason::TransportFailures | Reason::Stale | Reason::Policy
@@ -678,6 +683,31 @@ mod tests {
         assert_eq!(d.route, Route::Wifi);
         assert_eq!(d.reason, Reason::WifiAdequate);
         assert!(!d.warm_secondary);
+    }
+    #[test]
+    fn strong_first_wifi_sample_suppresses_optional_warmup() {
+        let mut s = Selector::default();
+        let p = opt();
+        s.select(p, 0);
+        sample(&mut s, Route::Wifi, 40_000, 1000);
+        assert!(!s.select(p, 1000).warm_secondary);
+    }
+    #[test]
+    fn asymmetric_paths_can_offer_partial_relief() {
+        let mut s = Selector::default();
+        let p = Policy { target_kbps: 40_000, ..opt() };
+        s.select(p, 0);
+        sample(&mut s, Route::Wifi, 20_000, 1000);
+        sample(&mut s, Route::Wifi, 20_000, 2000);
+        sample(&mut s, Route::Mobile, 7_000, 3000);
+        sample(&mut s, Route::Mobile, 7_000, 4000);
+        s.select(p, 4000);
+        sample(&mut s, Route::Wifi, 20_000, 11_001);
+        let d=s.select(p, 11_001);
+        assert_eq!(d.route, Route::Dual);
+        assert!((250..=270).contains(&d.mobile_share_permille));
+        let enough=Policy { target_kbps: 15_000, ..p };
+        assert_eq!(s.select(enough, 11_002).route, Route::Wifi);
     }
     #[test]
     fn measured_dual_hysteresis_and_no_repeated_votes() {

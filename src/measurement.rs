@@ -1,6 +1,5 @@
 //! Session-scoped application payload metrics and strict network policy.
 //! Android host owns Network handles, consent, socket cancellation and monotonic clock.
-use std::collections::BTreeMap;
 use std::sync::{Mutex, atomic::{AtomicU64, Ordering}};
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 const MAX_REQUESTS: u64 = 4096;
@@ -64,10 +63,64 @@ pub struct Snapshot {
 }
 #[derive(Clone,Copy,Debug)]
 struct Pending {ticket:Ticket,moved:u64}
+
+// IDs never repeat within a session, but active IDs can be far apart.
+// A byte per possible ID maps to one of 32 reusable slots (zero = absent).
+// The free mask finds an unused slot without a tree traversal or allocation.
+// Storage is reserved once with State, rather than allocating on each issue.
+struct PendingLedger {
+    slots:[Option<Pending>;MAX_ACTIVE],
+    by_id:[u8;MAX_REQUESTS as usize],
+    free:u32,
+}
+impl PendingLedger {
+    fn new()->Self{
+        Self{slots:[None;MAX_ACTIVE],by_id:[0;MAX_REQUESTS as usize],free:u32::MAX}
+    }
+    fn index(id:u64)->Option<usize>{
+        usize::try_from(id.checked_sub(1)?).ok().filter(|&i|i<MAX_REQUESTS as usize)
+    }
+    fn slot(&self,id:u64)->Option<usize>{
+        let slot=usize::from(self.by_id[Self::index(id)?]).checked_sub(1)?;
+        // Check the actual ticket as well as the index before accessing it.
+        self.slots.get(slot)?.as_ref().filter(|p|p.ticket.id==id)?;
+        Some(slot)
+    }
+    fn get(&self,id:u64)->Option<&Pending>{self.slots[self.slot(id)?].as_ref()}
+    fn get_mut(&mut self,id:u64)->Option<&mut Pending>{
+        let slot=self.slot(id)?;
+        self.slots[slot].as_mut()
+    }
+    // Check availability before a durable quota reservation. Only the
+    // session mutex owner can change the ledger between prepare and insert.
+    fn prepare(&self,id:u64)->Option<(usize,usize)>{
+        let index=Self::index(id)?;
+        if self.free==0||self.by_id[index]!=0{return None}
+        Some((index,self.free.trailing_zeros() as usize))
+    }
+    fn insert(&mut self,index:usize,slot:usize,pending:Pending){
+        self.slots[slot]=Some(pending);
+        self.by_id[index]=(slot+1) as u8;
+        self.free&=!(1u32<<slot);
+    }
+    fn remove(&mut self,id:u64){
+        if let Some(slot)=self.slot(id){
+            self.slots[slot]=None;
+            // slot() already validated that this ID is in the bounded index.
+            self.by_id[(id-1) as usize]=0;
+            self.free|=1u32<<slot;
+        }
+    }
+    fn clear(&mut self){
+        self.slots.fill(None);
+        self.by_id.fill(0);
+        self.free=u32::MAX;
+    }
+}
 struct State {
     owner:u64,generation:u64,next_id:u64,started_ns:u64,sampled_ns:u64,deadline_ns:u64,
     mode:RouteMode,policy:Policy,mobile_cap:u64,mobile_reserved:u64,counters:[LinkCounters;3],
-    pending:BTreeMap<u64,Pending>,stopped:Option<StopReason>,sealed:bool,
+    pending:PendingLedger,stopped:Option<StopReason>,sealed:bool,
 }
 fn idx(link:Link)->usize{match link{Link::Default=>0,Link::Wifi=>1,Link::Cellular=>2}}
 fn add(field:&mut u64,n:u64)->Result<(),LeaseError>{
@@ -93,7 +146,7 @@ impl State{
         })
     }
     fn pending(&self,ticket:Ticket)->Result<&Pending,LeaseError>{
-        let p=self.pending.get(&ticket.id).ok_or(LeaseError::Stale)?;
+        let p=self.pending.get(ticket.id).ok_or(LeaseError::Stale)?;
         if p.ticket!=ticket||ticket.generation!=self.generation{return Err(LeaseError::Stale)}Ok(p)
     }
     fn snap(&self)->Snapshot{Snapshot{
@@ -115,7 +168,7 @@ impl MeasurementSession {
         let owner=NEXT_SESSION.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_add(1)).map_err(|_|LeaseError::Overflow)?;
         Ok(Self{inner:Mutex::new(State{owner,generation:1,next_id:1,started_ns:start_ns,sampled_ns:start_ns,
             deadline_ns,mode,policy,mobile_cap,mobile_reserved:0,counters:[LinkCounters::default();3],
-            pending:BTreeMap::new(),stopped:None,sealed:false})})
+            pending:PendingLedger::new(),stopped:None,sealed:false})})
     }
     pub fn update_policy(&self,policy:Policy,now_ns:u64)->Result<(),LeaseError>{
         let mut s=self.inner.lock().map_err(|_|LeaseError::Closed)?;s.policy=policy;s.check(now_ns)
@@ -126,8 +179,9 @@ impl MeasurementSession {
         if direction==Direction::TcpProbe{
             if max_payload!=0{return Err(LeaseError::Invalid)}
         }else if max_payload==0||max_payload>MAX_REQUEST{return Err(LeaseError::Invalid)}
-        if s.pending.len()>=MAX_ACTIVE||s.next_id>MAX_REQUESTS{return Err(LeaseError::Limit)}
-        let id=s.next_id;let next_id=id.checked_add(1).ok_or(LeaseError::Overflow)?;
+        let id=s.next_id;
+        let (index,slot)=s.pending.prepare(id).ok_or(LeaseError::Limit)?;
+        let next_id=id.checked_add(1).ok_or(LeaseError::Overflow)?;
         if link==Link::Cellular{
             if s.mobile_reserved>=s.mobile_cap{return Err(LeaseError::Policy(StopReason::BudgetDenied))}
             if max_payload>0{
@@ -137,13 +191,13 @@ impl MeasurementSession {
             }
         }
         s.next_id=next_id;let ticket=Ticket{owner:s.owner,id,generation:s.generation,link,direction,max_payload};
-        s.pending.insert(id,Pending{ticket,moved:0});s.counters[idx(link)].active_requests+=1;Ok(ticket)
+        s.pending.insert(index,slot,Pending{ticket,moved:0});s.counters[idx(link)].active_requests+=1;Ok(ticket)
     }
     // One worker owns a ticket. Bound every application read/write to the
     // result; TCP buffering and TLS overhead are not application payload.
     pub fn ticket(&self,id:u64)->Result<Ticket,LeaseError>{
         let s=self.inner.lock().map_err(|_|LeaseError::Closed)?;
-        s.pending.get(&id).map(|p|p.ticket).ok_or(LeaseError::Stale)
+        s.pending.get(id).map(|p|p.ticket).ok_or(LeaseError::Stale)
     }
     pub fn allow(&self,ticket:Ticket,now_ns:u64)->Result<u64,LeaseError>{
         let mut s=self.inner.lock().map_err(|_|LeaseError::Closed)?;s.check(now_ns)?;
@@ -160,7 +214,7 @@ impl MeasurementSession {
         if next>ticket.max_payload{ s.finish(Some(StopReason::BudgetDenied));return Err(LeaseError::Limit) }
         let c=&mut s.counters[idx(ticket.link)];
         if ticket.direction==Direction::Download{add(&mut c.received_payload,bytes)?}else{add(&mut c.sent_payload,bytes)?}
-        s.pending.get_mut(&ticket.id).ok_or(LeaseError::Stale)?.moved=next;Ok(())
+        s.pending.get_mut(ticket.id).ok_or(LeaseError::Stale)?.moved=next;Ok(())
     }
     // Upload bytes are acknowledged only once, after a successful server response.
     pub fn complete(&self,ticket:Ticket,success:bool,acknowledged_upload:u64,now_ns:u64)->Result<(),LeaseError>{
@@ -171,7 +225,7 @@ impl MeasurementSession {
             (ticket.direction!=Direction::Upload&&acknowledged_upload!=0){return Err(LeaseError::Invalid)}
         let c=&mut s.counters[idx(ticket.link)];add(&mut c.acknowledged_upload,acknowledged_upload)?;
         if success{add(&mut c.completed_requests,1)?}else{add(&mut c.failed_requests,1)?}
-        c.active_requests-=1;s.pending.remove(&ticket.id);Ok(())
+        c.active_requests-=1;s.pending.remove(ticket.id);Ok(())
     }
     pub fn complete_probe(&self,ticket:Ticket,latency_ns:Option<u64>,now_ns:u64)->Result<(),LeaseError>{
         let mut s=self.inner.lock().map_err(|_|LeaseError::Closed)?;s.check(now_ns)?;
@@ -183,7 +237,7 @@ impl MeasurementSession {
             add(&mut c.successful_latency_probes,1)?;
             c.sum_tcp_latency_ns=c.sum_tcp_latency_ns.checked_add(u128::from(ns)).ok_or(LeaseError::Overflow)?;
         }
-        c.active_requests-=1;s.pending.remove(&ticket.id);Ok(())
+        c.active_requests-=1;s.pending.remove(ticket.id);Ok(())
     }
     // All route rates must use the same sampled monotonic window.
     pub fn sample(&self,now_ns:u64)->Result<Snapshot,LeaseError>{
@@ -281,6 +335,57 @@ mod tests{
     #[test]fn request_count_bounded_even_after_completion(){
         let s=session(30);for _ in 0..MAX_REQUESTS {let t=s.issue(Link::Wifi,Direction::TcpProbe,0,0,|_|true).unwrap();s.complete_probe(t,None,0).unwrap();}
         assert_eq!(s.issue(Link::Wifi,Direction::TcpProbe,0,0,|_|true),Err(LeaseError::Limit));
+    }
+    #[test]fn sparse_ids_survive_slot_reuse_and_request_limit(){
+        let s=session(100);
+        let held=s.issue(Link::Wifi,Direction::Download,10,0,|_|panic!()).unwrap();
+        // Keep the first request active across the entire ID space. A
+        // modulo-only ring would collide even though capacity is available.
+        for id in 2..=MAX_REQUESTS {
+            let t=s.issue(Link::Wifi,Direction::TcpProbe,0,0,|_|panic!()).unwrap();
+            assert_eq!(t.id(),id);
+            assert_eq!(s.ticket(held.id()),Ok(held));
+            assert_eq!(s.ticket(id),Ok(t));
+            s.complete_probe(t,Some(5),0).unwrap();
+            assert_eq!(s.ticket(id),Err(LeaseError::Stale));
+            assert_eq!(s.complete_probe(t,None,0),Err(LeaseError::Stale));
+        }
+        assert_eq!(s.issue(Link::Wifi,Direction::Download,1,0,|_|panic!()),Err(LeaseError::Limit));
+        assert_eq!(s.ticket(0),Err(LeaseError::Stale));
+        assert_eq!(s.ticket(u64::MAX),Err(LeaseError::Stale));
+        s.record(held,10,1).unwrap();
+        s.complete(held,true,0,1).unwrap();
+        let x=s.sample(1).unwrap();
+        assert_eq!(x.wifi.active_requests,0);
+        assert_eq!(x.wifi.received_payload,10);
+        assert_eq!(x.wifi.latency_probes,MAX_REQUESTS-1);
+    }
+    #[test]fn capacity_and_reused_slots_do_not_repeat_reservations(){
+        let s=session(100);
+        let mut tickets=Vec::new();
+        for _ in 0..MAX_ACTIVE {
+            tickets.push(s.issue(Link::Wifi,Direction::Download,1,0,|_|panic!()).unwrap());
+        }
+        assert_eq!(s.issue(Link::Cellular,Direction::Upload,10,0,|_|panic!("capacity before quota")),Err(LeaseError::Limit));
+        let old=tickets[7];
+        s.complete(old,false,0,0).unwrap();
+        assert_eq!(s.issue(Link::Cellular,Direction::Upload,10,0,|_|false),Err(LeaseError::Policy(StopReason::BudgetDenied)));
+        let new=s.issue(Link::Cellular,Direction::Upload,10,0,|n|n==10).unwrap();
+        assert_eq!(new.id(),MAX_ACTIVE as u64+1);
+        assert_eq!(s.ticket(old.id()),Err(LeaseError::Stale));
+        assert_eq!(s.record(old,1,0),Err(LeaseError::Stale));
+        s.record(new,10,1).unwrap();
+        s.complete(new,true,10,1).unwrap();
+        let x=s.sample(1).unwrap();
+        assert_eq!(x.wifi.active_requests,MAX_ACTIVE as u32-1);
+        assert_eq!(x.cellular.active_requests,0);
+        assert_eq!(x.mobile_reserved_payload,10);
+        assert_eq!(x.cellular.acknowledged_upload,10);
+        s.revoke(StopReason::UserCancelled);
+        for t in tickets{assert_eq!(s.ticket(t.id()),Err(LeaseError::Stale));}
+        let x=s.sample(2).unwrap();
+        assert_eq!(x.wifi.active_requests,0);
+        assert_eq!(x.stopped,Some(StopReason::UserCancelled));
     }
     #[test]fn deadline_and_direction_fail_closed(){
         let s=MeasurementSession::start(RouteMode::Combined,policy(),10,100,30).unwrap();

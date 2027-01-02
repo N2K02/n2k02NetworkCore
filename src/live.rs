@@ -32,7 +32,10 @@ pub fn buffer(score: f64, elapsed_ms: u64, interrupted: bool) -> BufferDecision 
     let buffer_ms = required(score);
     let next_check_ms = if buffer_ms == 0 { None } else {
         let mut lo = 1;
-        let mut hi = MAX_AGE_MS;
+        // Even the maximum score (32) falls to 1 after five half-lives,
+        // below both buffer thresholds. Keep the exact binary-search
+        // predicate and first-millisecond semantics with a tighter bound.
+        let mut hi = 5 * HALF_LIFE_MS;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             if required(decay(score, mid)) < buffer_ms { hi = mid; } else { lo = mid + 1; }
@@ -64,6 +67,41 @@ pub fn recovery(round: u32, constrained: bool) -> RecoveryDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tighter_search_matches_previous_deadline() {
+        fn previous(score: f64, elapsed_ms: u64, interrupted: bool) -> BufferDecision {
+            let score = (decay(score, elapsed_ms) + if interrupted { 1.0 } else { 0.0 }).min(MAX_SCORE);
+            let buffer_ms = required(score);
+            let next_check_ms = if buffer_ms == 0 { None } else {
+                let mut lo = 1;
+                let mut hi = MAX_AGE_MS;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if required(decay(score, mid)) < buffer_ms { hi = mid; } else { lo = mid + 1; }
+                }
+                Some(lo)
+            };
+            BufferDecision { score, buffer_ms, next_check_ms }
+        }
+        for i in 0..=3200 {
+            for age in [0, 1, HALF_LIFE_MS, 5 * HALF_LIFE_MS, MAX_AGE_MS, u64::MAX] {
+                for interrupted in [false, true] {
+                    let score = f64::from(i) / 100.0;
+                    assert_eq!(buffer(score, age, interrupted), previous(score, age, interrupted));
+                }
+            }
+        }
+        for threshold in [1.5f64, 3.5, 32.0] {
+            for bits in [threshold.to_bits() - 1, threshold.to_bits(), threshold.to_bits() + 1] {
+                let score = f64::from_bits(bits);
+                assert_eq!(buffer(score, 0, false), previous(score, 0, false));
+            }
+        }
+        for score in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, f64::MAX] {
+            assert_eq!(buffer(score, 0, true), previous(score, 0, true));
+        }
+    }
     #[test]
     fn existing_radio_steps_and_decay() {
         assert_eq!(buffer(0.0, 0, false).buffer_ms, 0);

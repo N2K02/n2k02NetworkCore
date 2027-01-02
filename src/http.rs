@@ -6,8 +6,13 @@ pub fn strong_etag(tag: &str) -> bool {
         && b[1..b.len()-1].iter().all(|&x| x == 0x21 || (0x23..=0x7e).contains(&x) || x >= 0x80)
 }
 fn number(s: &str) -> Option<u64> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    s.parse().ok()
+    if s.is_empty() { return None; }
+    let mut value = 0u64;
+    for b in s.bytes() {
+        if !b.is_ascii_digit() { return None; }
+        value = value.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+    }
+    Some(value)
 }
 pub fn content_range(s: &str) -> Option<(Span, u64)> {
     let (range, total) = s.strip_prefix("bytes ")?.split_once('/')?;
@@ -30,6 +35,31 @@ pub fn valid_response(status: u16, range: &str, length: Option<u64>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_decimal_matches_previous_parser() {
+        fn previous(s: &str) -> Option<u64> {
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { return None; }
+            s.parse().ok()
+        }
+        for n in 0..=65535u64 {
+            let s = n.to_string();
+            assert_eq!(number(&s), previous(&s));
+            let padded = format!("000{s}");
+            assert_eq!(number(&padded), previous(&padded));
+        }
+        for s in ["", "+0", "-0", " 1", "1 ", "1\n", "1.0", "١", "１２", "0x1",
+            "18446744073709551615", "18446744073709551616", "999999999999999999999999",
+            "0000000000000000000000000000000000001", "184467440737095516150"] {
+            assert_eq!(number(s), previous(s));
+        }
+        let mut seed = 37u64;
+        for _ in 0..4096 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let s = seed.to_string();
+            assert_eq!(number(&s), previous(&s));
+        }
+    }
     #[test] fn strict_ranges() {
         assert_eq!(content_range("bytes 0-9/10"), Some((Span{start:0,end:10},10)));
         for bad in ["bytes 0-10/10","bytes 9-0/10","bytes */10","bytes 0-1/*",

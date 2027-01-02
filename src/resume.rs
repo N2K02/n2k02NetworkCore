@@ -26,20 +26,27 @@ impl Journal {
     /// Accept only a non-overlapping span after the corresponding bytes have
     /// been validated and made durable. Adjacent spans are merged.
     pub fn record(&mut self, span: Span) -> bool {
-        if span.start >= span.end || span.end > self.total ||
-            self.done.iter().any(|s| s.start < span.end && span.start < s.end) { return false; }
-        let mut sorted = self.done.clone();
-        sorted.push(span);
-        sorted.sort_unstable_by_key(|s| s.start);
-        let mut merged: Vec<Span> = Vec::new();
-        for s in sorted {
-            if let Some(last) = merged.last_mut() {
-                if last.end == s.start { last.end = s.end; continue; }
+        if span.start >= span.end || span.end > self.total { return false; }
+        // Existing spans are sorted, disjoint and nonadjacent. Only immediate
+        // neighbors can overlap or touch the insertion; validate before mutation.
+        let i = self.done.partition_point(|s| s.start < span.start);
+        if (i > 0 && self.done[i - 1].end > span.start) ||
+            (i < self.done.len() && span.end > self.done[i].start) { return false; }
+        let left = i > 0 && self.done[i - 1].end == span.start;
+        let right = i < self.done.len() && span.end == self.done[i].start;
+        match (left, right) {
+            (true, true) => {
+                let end = self.done[i].end;
+                self.done[i - 1].end = end;
+                self.done.remove(i);
             }
-            merged.push(s);
+            (true, false) => self.done[i - 1].end = span.end,
+            (false, true) => self.done[i].start = span.start,
+            (false, false) => {
+                if self.done.len() >= MAX_SPANS { return false; }
+                self.done.insert(i, span);
+            }
         }
-        if merged.len() > MAX_SPANS { return false; }
-        self.done = merged;
         true
     }
     pub fn missing(&self) -> Vec<Span> {
@@ -77,8 +84,11 @@ impl Journal {
         for s in bytes[15+n..].chunks_exact(16) {
             let start = u64::from_le_bytes(s[..8].try_into().ok()?);
             let end = u64::from_le_bytes(s[8..].try_into().ok()?);
-            if journal.done.last().is_some_and(|p| p.end >= start) ||
-                !journal.record(Span { start, end }) { return None; }
+            if start >= end || end > total ||
+                journal.done.last().is_some_and(|p| p.end >= start) { return None; }
+            // The wire format already requires canonical order. Avoid replaying
+            // insertion logic or copying the completed-span vector per entry.
+            journal.done.push(Span { start, end });
         }
         Some(journal)
     }
@@ -111,6 +121,64 @@ mod tests {
         let mut extra=bytes.clone();extra.push(0);assert!(Journal::decode(&extra).is_none());
         let mut bad=bytes;bad[0]=0;assert!(Journal::decode(&bad).is_none());
         assert!(Journal::new(100,"W/\"v\"").is_none());
+    }
+    // Independent prior clone/sort/merge implementation, for exact parity.
+    fn reference_record(journal: &mut Journal, span: Span) -> bool {
+        if span.start >= span.end || span.end > journal.total ||
+            journal.done.iter().any(|s| s.start < span.end && span.start < s.end) { return false; }
+        let mut sorted = journal.done.clone();
+        sorted.push(span);
+        sorted.sort_unstable_by_key(|s| s.start);
+        let mut merged: Vec<Span> = Vec::new();
+        for s in sorted {
+            if let Some(last) = merged.last_mut() {
+                if last.end == s.start { last.end = s.end; continue; }
+            }
+            merged.push(s);
+        }
+        if merged.len() > MAX_SPANS { return false; }
+        journal.done = merged;
+        true
+    }
+    #[test] fn in_place_record_matches_prior_transactional_reference() {
+        let mut seed = 71u64;
+        for case in 0..256 {
+            let total = if case % 3 == 0 { u64::MAX } else { 128 };
+            let mut actual = Journal::new(total, "\"v\"").unwrap();
+            let mut expected = actual.clone();
+            for i in 0..256 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let start = if case % 3 == 0 && i % 2 == 0 {
+                    u64::MAX - (seed % 128)
+                } else { seed % 130 };
+                let end = start.saturating_add((seed >> 32) % 9);
+                let span = s(start, end);
+                assert_eq!(actual.record(span), reference_record(&mut expected, span));
+                assert_eq!(actual, expected);
+                assert_eq!(actual.missing(), expected.missing());
+                assert_eq!(Journal::decode(&actual.encode()), Some(actual.clone()));
+            }
+        }
+    }
+    #[test] fn full_journal_can_merge_without_allocating_and_rejects_noncanonical_wire() {
+        let mut j = Journal::new(128, "\"v\"").unwrap();
+        for i in 0..32 { assert!(j.record(s(i * 3, i * 3 + 1))); }
+        let before = j.clone();
+        assert!(!j.record(s(100, 101)));
+        assert_eq!(j, before);
+        assert!(j.record(s(1, 3)));
+        assert_eq!(j.completed()[0], s(0, 4));
+        assert_eq!(j.completed().len(), 31);
+        assert!(j.record(s(5, 6)));
+        assert_eq!(j.completed()[1], s(5, 7));
+        let mut bytes = j.encode();
+        let offset = 15 + j.etag.len();
+        bytes[offset+16..offset+24].copy_from_slice(&4u64.to_le_bytes());
+        assert!(Journal::decode(&bytes).is_none()); // adjacent
+        bytes[offset+16..offset+24].copy_from_slice(&3u64.to_le_bytes());
+        assert!(Journal::decode(&bytes).is_none()); // overlapping
+        bytes[offset+16..offset+24].copy_from_slice(&7u64.to_le_bytes());
+        assert!(Journal::decode(&bytes).is_none()); // empty
     }
     #[test] fn bounded_fragments_and_max_size() {
         let mut j=Journal::new(u64::MAX,"\"v\"").unwrap();
